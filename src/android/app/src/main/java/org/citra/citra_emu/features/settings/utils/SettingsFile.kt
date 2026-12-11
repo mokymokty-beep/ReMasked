@@ -8,6 +8,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import java.io.BufferedReader
+import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStreamReader
@@ -193,19 +194,25 @@ object SettingsFile {
         }
 
     fun getSettingsFile(fileName: String): DocumentFile {
-        val root = if (org.citra.citra_emu.utils.DekuiAndroidSetup.isLocalStorage(CitraApplication.appContext)) {
-            DocumentFile.fromFile(org.citra.citra_emu.utils.DekuiStorage.root(CitraApplication.appContext))
-        } else DocumentFile.fromTreeUri(CitraApplication.appContext, Uri.parse(userDirectory))
-        val configDirectory = root!!.findFile("config")
+        val root = userDirectoryRoot()
+        val configDirectory = root.findFile("config")
         return configDirectory!!.findFile("$fileName.ini")!!
     }
 
     private fun getCustomGameSettingsFile(gameId: String): DocumentFile {
-        val root = if (org.citra.citra_emu.utils.DekuiAndroidSetup.isLocalStorage(CitraApplication.appContext)) {
-            DocumentFile.fromFile(org.citra.citra_emu.utils.DekuiStorage.root(CitraApplication.appContext))
-        } else DocumentFile.fromTreeUri(CitraApplication.appContext, Uri.parse(userDirectory))
-        val configDirectory = root!!.findFile("GameSettings")
+        val root = userDirectoryRoot()
+        val configDirectory = root.findFile("GameSettings")
         return configDirectory!!.findFile("$gameId.ini")!!
+    }
+
+    private fun userDirectoryRoot(): DocumentFile {
+        val uri = Uri.parse(userDirectory.orEmpty())
+        return if (uri.scheme == "file") {
+            DocumentFile.fromFile(File(uri.path ?: throw IOException("Missing local user path")))
+        } else {
+            DocumentFile.fromTreeUri(CitraApplication.appContext, uri)
+                ?: throw IOException("Cannot open user directory")
+        }
     }
 
     private fun sectionFromLine(line: String, isCustomGame: Boolean): SettingSection {

@@ -141,13 +141,13 @@ bool TextureRuntime::NeedsConversion(const Surface& surface) const {
 }
 
 VideoCore::StagingData TextureRuntime::FindStaging(u32 size, bool upload) {
-    ASSERT_MSG(size <= staging_buffer.size(),
-               "Texture staging request exceeds fixed 64 MiB allocation");
-    const u32 staging_size = std::min(size, static_cast<u32>(staging_buffer.size()));
+    if (size > staging_buffer.size()) {
+        staging_buffer.resize(size);
+    }
     return VideoCore::StagingData{
-        .size = staging_size,
+        .size = size,
         .offset = 0,
-        .mapped = std::span{staging_buffer.data(), staging_size},
+        .mapped = std::span{staging_buffer.data(), size},
     };
 }
 
@@ -433,15 +433,22 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
 
     GLint previous_pbo = 0;
     glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &previous_pbo);
-    const auto [pbo, pbo_offset, _] =
-        runtime->texture_upload_buffer.Map(static_cast<GLsizeiptr>(staging.size), 4);
-    std::memcpy(pbo, staging.mapped.data(), staging.size);
-    runtime->texture_upload_buffer.Unmap(static_cast<GLsizeiptr>(staging.size));
-    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, runtime->texture_upload_buffer.GetHandle());
-    glTexSubImage2D(GL_TEXTURE_2D, upload.texture_level, upload.texture_rect.left,
-                    upload.texture_rect.bottom, unscaled_width, unscaled_height, tuple.format,
-                    tuple.type, reinterpret_cast<const void*>(pbo_offset));
-    runtime->texture_upload_buffer.FenceUpload();
+    if (staging.size <= runtime->texture_upload_buffer.GetSize()) {
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, runtime->texture_upload_buffer.GetHandle());
+        const auto [pbo, pbo_offset, _] =
+            runtime->texture_upload_buffer.Map(static_cast<GLsizeiptr>(staging.size), 4);
+        std::memcpy(pbo, staging.mapped.data(), staging.size);
+        runtime->texture_upload_buffer.Unmap(static_cast<GLsizeiptr>(staging.size));
+        glTexSubImage2D(GL_TEXTURE_2D, upload.texture_level, upload.texture_rect.left,
+                        upload.texture_rect.bottom, unscaled_width, unscaled_height, tuple.format,
+                        tuple.type, reinterpret_cast<const void*>(pbo_offset));
+        runtime->texture_upload_buffer.FenceUpload();
+    } else {
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glTexSubImage2D(GL_TEXTURE_2D, upload.texture_level, upload.texture_rect.left,
+                        upload.texture_rect.bottom, unscaled_width, unscaled_height, tuple.format,
+                        tuple.type, staging.mapped.data());
+    }
     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, static_cast<GLuint>(previous_pbo));
 
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);

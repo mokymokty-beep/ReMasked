@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -70,6 +71,7 @@ public:
     std::mutex debug_synch_mutex;
     std::condition_variable debug_synch_condition;
     std::atomic_int frame_for_debug{};
+    std::atomic_bool shutting_down{};
     const bool has_debug_tool; ///< When true, using a GPU debugger, so keep frames in lock-step
 };
 

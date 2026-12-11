@@ -17,9 +17,21 @@ OGLTextureMailbox::OGLTextureMailbox(bool has_debug_tool_) : has_debug_tool{has_
 OGLTextureMailbox::~OGLTextureMailbox() {
     // Lock the mutex and clear out the present and free_queues and notify any people who are
     // blocked to prevent deadlock on shutdown
+    shutting_down.store(true);
+    debug_synch_condition.notify_all();
     std::scoped_lock lock(swap_chain_lock);
     free_queue = {};
     present_queue.clear();
+    for (auto& frame : swap_chain) {
+        if (frame.render_fence) {
+            glDeleteSync(frame.render_fence);
+            frame.render_fence = nullptr;
+        }
+        if (frame.present_fence) {
+            glDeleteSync(frame.present_fence);
+            frame.present_fence = nullptr;
+        }
+    }
     present_cv.notify_all();
     free_cv.notify_all();
 }
@@ -114,8 +126,11 @@ Frontend::Frame* OGLTextureMailbox::TryGetPresentFrame(int timeout_ms) {
     std::unique_lock lock{swap_chain_lock};
     // Wait for new entries in the present_queue
     present_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                        [&] { return !present_queue.empty(); });
+                        [&] { return shutting_down.load() || !present_queue.empty(); });
     if (present_queue.empty()) {
+        if (shutting_down.load()) {
+            return nullptr;
+        }
         // Timed out waiting for a frame to draw so return the previous frame
         return previous_frame;
     }
@@ -139,7 +154,9 @@ void OGLTextureMailbox::DebugWaitForNextFrame() {
     }
     const int last_frame = frame_for_debug;
     std::unique_lock lock{debug_synch_mutex};
-    debug_synch_condition.wait(lock, [this, last_frame] { return frame_for_debug > last_frame; });
+    debug_synch_condition.wait(lock, [this, last_frame] {
+        return shutting_down.load() || frame_for_debug > last_frame;
+    });
 }
 
 Frontend::Frame* OGLVideoDumpingMailbox::GetRenderFrame() {
@@ -147,8 +164,8 @@ Frontend::Frame* OGLVideoDumpingMailbox::GetRenderFrame() {
 
     // If theres no free frames, we will wait until one shows up
     if (free_queue.empty()) {
-        free_cv.wait(lock, [&] { return (!free_queue.empty() || quit); });
-        if (quit) {
+        free_cv.wait(lock, [&] { return (!free_queue.empty() || quit || shutting_down.load()); });
+        if (quit || shutting_down.load()) {
             throw OGLTextureMailboxException("VideoDumpingMailbox quitting");
         }
 
@@ -182,8 +199,11 @@ Frontend::Frame* OGLVideoDumpingMailbox::TryGetPresentFrame(int timeout_ms) {
     std::unique_lock lock{swap_chain_lock};
     // Wait for new entries in the present_queue
     present_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                        [&] { return !present_queue.empty(); });
+                        [&] { return shutting_down.load() || !present_queue.empty(); });
     if (present_queue.empty()) {
+        if (shutting_down.load()) {
+            return nullptr;
+        }
         // Timed out waiting for a frame
         return nullptr;
     }

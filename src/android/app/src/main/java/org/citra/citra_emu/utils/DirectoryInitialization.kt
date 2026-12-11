@@ -38,38 +38,73 @@ object DirectoryInitialization {
             return null
         }
 
-        if (directoryState != DirectoryInitializationState.CITRA_DIRECTORIES_INITIALIZED) {
-            directoryState = if (hasWriteAccess(context)) {
-                if (setCitraUserDirectory()) {
+        try {
+            if (directoryState != DirectoryInitializationState.CITRA_DIRECTORIES_INITIALIZED) {
+                directoryState = if (setCitraUserDirectory() && initializeUserDirectory()) {
                     try {
-                        CitraApplication.documentsTree.setRoot(Uri.parse(userPath))
-                        // Presentation defaults are installed through the SAF tree and never overwrite user edits.
-                        if (!DekuiAndroidSetup.installDefaults(context, Uri.parse(userPath))) {
-                            isCitraDirectoryInitializationRunning.set(false)
-                            directoryState = DirectoryInitializationState.CANT_FIND_EXTERNAL_STORAGE
-                            return directoryState
-                        }
+                        NativeLibrary.createLogFile()
+                        NativeLibrary.logUserDirectory(userPath.orEmpty())
+                        NativeLibrary.createConfigFile()
+                        GpuDriverHelper.initializeDriverParameters()
+                        DirectoryInitializationState.CITRA_DIRECTORIES_INITIALIZED
                     } catch (e: Exception) {
-                        Log.error("[DirectoryInitialization] Failed to initialize user directory: ${e.message}")
-                        isCitraDirectoryInitializationRunning.set(false)
-                        directoryState = DirectoryInitializationState.CANT_FIND_EXTERNAL_STORAGE
-                        return directoryState
+                        Log.error("[DirectoryInitialization] Failed to initialize native user directory: ${e.message}")
+                        DirectoryInitializationState.CANT_FIND_EXTERNAL_STORAGE
                     }
-                    
-                    NativeLibrary.createLogFile()
-                    NativeLibrary.logUserDirectory(userPath.toString())
-                    NativeLibrary.createConfigFile()
-                    GpuDriverHelper.initializeDriverParameters()
-                    DirectoryInitializationState.CITRA_DIRECTORIES_INITIALIZED
                 } else {
                     DirectoryInitializationState.CANT_FIND_EXTERNAL_STORAGE
                 }
-            } else {
-                DirectoryInitializationState.EXTERNAL_STORAGE_PERMISSION_NEEDED
             }
+            return directoryState
+        } finally {
+            isCitraDirectoryInitializationRunning.set(false)
         }
-        isCitraDirectoryInitializationRunning.set(false)
-        return directoryState
+    }
+
+    private fun initializeUserDirectory(): Boolean {
+        val selectedUri = try {
+            Uri.parse(userPath.orEmpty())
+        } catch (e: Exception) {
+            Log.error("[DirectoryInitialization] Invalid user directory URI: ${e.message}")
+            Uri.EMPTY
+        }
+
+        try {
+            if (selectedUri == Uri.EMPTY) {
+                throw IOException("Selected user directory URI is empty")
+            }
+            CitraApplication.documentsTree.setRoot(selectedUri)
+            if (!DekuiAndroidSetup.installDefaults(context, selectedUri)) {
+                throw IOException("Could not install user directory defaults")
+            }
+            return true
+        } catch (e: Exception) {
+            Log.error("[DirectoryInitialization] Falling back to internal storage: ${e.message}")
+        }
+
+        val fallbackUri = useInternalStorage()
+        return try {
+            CitraApplication.documentsTree.setRoot(fallbackUri)
+            if (!DekuiAndroidSetup.installDefaults(context, fallbackUri)) {
+                throw IOException("Could not install defaults in internal storage")
+            }
+            true
+        } catch (e: Exception) {
+            Log.error("[DirectoryInitialization] Internal storage initialization failed: ${e.message}")
+            false
+        }
+    }
+
+    private fun useInternalStorage(): Uri {
+        val internalDirectory = CitraApplication.appContext.filesDir
+        val uri = Uri.fromFile(internalDirectory)
+        PermissionsHandler.setCitraDirectory(uri.toString())
+        userPath = uri.toString()
+        android.util.Log.w(
+            "DirectoryInitialization",
+            "Using internal user directory: ${internalDirectory.absolutePath}"
+        )
+        return uri
     }
 
     private fun deleteDirectoryRecursively(file: File) {
@@ -103,13 +138,25 @@ object DirectoryInitialization {
         }
 
     fun setCitraUserDirectory(): Boolean {
-        val dataPath = PermissionsHandler.citraDirectory
-        if (dataPath != null && dataPath.toString().isNotEmpty() && dataPath.toString() != "null") {
-            userPath = dataPath.toString()
-            android.util.Log.d("[Azahar Frontend]", "[DirectoryInitialization] User Dir: $userPath")
-            return true
+        try {
+            val dataPath = PermissionsHandler.citraDirectory
+            val usable = when {
+                dataPath == Uri.EMPTY || dataPath.toString().isBlank() -> false
+                dataPath.scheme == "file" -> PermissionsHandler.hasWriteAccess(context)
+                dataPath.scheme == "content" -> hasWriteAccess(context)
+                else -> false
+            }
+            if (usable) {
+                userPath = dataPath.toString()
+                android.util.Log.d("[Azahar Frontend]", "[DirectoryInitialization] User Dir: $userPath")
+            } else {
+                useInternalStorage()
+            }
+        } catch (e: Exception) {
+            Log.error("[DirectoryInitialization] Cannot use selected user directory: ${e.message}")
+            useInternalStorage()
         }
-        return false
+        true
     }
 
     private fun copyAsset(asset: String, output: File, overwrite: Boolean, context: Context) {

@@ -15,7 +15,6 @@ import org.citra.citra_emu.utils.DocumentsTree
 import org.citra.citra_emu.utils.GraphicsUtil
 import org.citra.citra_emu.utils.Log
 import org.citra.citra_emu.utils.MemoryUtil
-import org.citra.citra_emu.utils.PermissionsHandler
 
 class CitraApplication : Application() {
     private fun createNotificationChannel() {
@@ -56,7 +55,9 @@ class CitraApplication : Application() {
         val storageReady = !BuildConfig.DEKUI_PRESENTATION ||
             (getSharedPreferences("dekui-storage",MODE_PRIVATE).getBoolean("shared-v1",false) &&
              org.citra.citra_emu.utils.DekuiStorage.hasAccess(this))
-        if (storageReady && PermissionsHandler.hasWriteAccess(applicationContext)) {
+        val sharedDekuiStorage = BuildConfig.DEKUI_PRESENTATION &&
+            getSharedPreferences("dekui-storage", MODE_PRIVATE).getBoolean("shared-v1", false)
+        if (storageReady || sharedDekuiStorage) {
             DirectoryInitialization.start()
         }
 

@@ -408,8 +408,6 @@ void RendererOpenGL::InitOpenGLObjects() {
 }
 
 void RendererOpenGL::ReloadShader(Settings::StereoRenderOption render_3d) {
-    // Asynchronous compilation is mandatory to keep present-time shader setup off the hot path.
-    Settings::values.async_shader_compilation = true;
     // Link shaders and get variable locations
     std::string shader_data = fragment_shader_precision_OES;
     shader_data.reserve(64 * 1024);
@@ -724,9 +722,7 @@ void RendererOpenGL::DrawScreens(const Layout::FramebufferLayout& layout, bool f
 
     glViewport(0, 0, layout.width, layout.height);
     if (render_window.NeedsClearing()) {
-        // Tell TBDR GPU to discard old contents instead of reading them (zero-waste).
-        GLenum attachments[] = { GL_COLOR_ATTACHMENT0 };
-        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, attachments);
+        glClear(GL_COLOR_BUFFER_BIT);
     }
 
     // Set projection matrix
@@ -940,15 +936,13 @@ void RendererOpenGL::TryPresent(int timeout_ms, bool is_secondary) {
         return;
     }
 
+    // Clearing before a full overwrite of a framebuffer lets drivers avoid a readback.
+    glClear(GL_COLOR_BUFFER_BIT);
+
     // Recreate the presentation FBO if the color attachment was changed
     if (frame->color_reloaded) {
         LOG_DEBUG(Render_OpenGL, "Reloading present frame");
         window.mailbox->ReloadPresentFrame(frame, layout.width, layout.height);
-    } else {
-        // Use glInvalidateFramebuffer instead of glClear to tell the TBDR GPU (Mali/Adreno)
-        // that we don't care about the previous contents, avoiding a memory readback.
-        GLenum attachments[] = { GL_COLOR_ATTACHMENT0 };
-        glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 1, attachments);
     }
     
     glWaitSync(frame->render_fence, 0, GL_TIMEOUT_IGNORED);

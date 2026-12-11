@@ -64,7 +64,7 @@ class PostProcessingShaderEditor : DialogFragment() {
                             .bufferedReader()
                             .use { it.readText() }
                     )
-                } catch (e: Throwable) {
+                } catch (e: Exception) {
                     Toast.makeText(context, "Could not load default shader: ${e.message}", Toast.LENGTH_LONG)
                         .show()
                 }
@@ -178,7 +178,7 @@ class PostProcessingShaderEditor : DialogFragment() {
                 NativeLibrary.reloadSettings()
                 Toast.makeText(context, "Shader saved and applied", Toast.LENGTH_SHORT).show()
                 dialog.dismiss()
-            } catch (e: Throwable) {
+            } catch (e: Exception) {
                 Toast.makeText(context, "Shader apply failed: ${e.message}", Toast.LENGTH_LONG).show()
             }
         }

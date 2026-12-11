@@ -29,12 +29,13 @@ object GpuDriverHelper {
     val driverStoragePath: DocumentFile
         get() {
             // Bypass directory initialization checks
-            val root = if (DekuiAndroidSetup.isLocalStorage(CitraApplication.appContext)) {
-                DocumentFile.fromFile(org.citra.citra_emu.utils.DekuiStorage.root(CitraApplication.appContext))
-            } else DocumentFile.fromTreeUri(
-                CitraApplication.appContext,
-                Uri.parse(DirectoryInitialization.userPath)
-            )!!
+            val userUri = Uri.parse(DirectoryInitialization.userPath.orEmpty())
+            val root = if (userUri.scheme == "file") {
+                DocumentFile.fromFile(File(userUri.path ?: throw IOException("Missing local user path")))
+            } else {
+                DocumentFile.fromTreeUri(CitraApplication.appContext, userUri)
+                    ?: throw IOException("Cannot open user directory")
+            }
             var driverDirectory = root.findFile("gpu_drivers")
             if (driverDirectory == null) {
                 driverDirectory = root.createDirectory("gpu_drivers")

@@ -99,9 +99,9 @@ inline void DecodeRGB565Block_NEON(const u8* source, u8* dest) {
     vst1q_u16(green, g);
     vst1q_u16(blue, b);
     for (u32 i = 0; i < 8; ++i) {
-        dest[i * 4 + 0] = static_cast<u8>((red[i] * 255 + 15) / 31);
-        dest[i * 4 + 1] = static_cast<u8>((green[i] * 255 + 31) / 63);
-        dest[i * 4 + 2] = static_cast<u8>((blue[i] * 255 + 15) / 31);
+        dest[i * 4 + 0] = static_cast<u8>((red[i] << 3) | (red[i] >> 2));
+        dest[i * 4 + 1] = static_cast<u8>((green[i] << 2) | (green[i] >> 4));
+        dest[i * 4 + 2] = static_cast<u8>((blue[i] << 3) | (blue[i] >> 2));
         dest[i * 4 + 3] = 255;
     }
 }

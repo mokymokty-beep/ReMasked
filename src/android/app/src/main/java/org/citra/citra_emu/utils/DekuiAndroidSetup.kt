@@ -4,6 +4,7 @@ package org.citra.citra_emu.utils
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import java.io.File
 import java.io.IOException
 
 /** Android-safe storage helpers for Dekui's optional presentation layer. */
@@ -27,17 +28,22 @@ object DekuiAndroidSetup {
     fun installDefaults(context: Context, userTree: Uri): Boolean {
         if (!org.citra.citra_emu.BuildConfig.DEKUI_PRESENTATION) return true
         return try {
-            val root = if (isLocalStorage(context)) {
-                DocumentFile.fromFile(org.citra.citra_emu.utils.DekuiStorage.root(context))
+            val localPath = if (userTree.scheme == "file") {
+                userTree.path ?: throw IOException("Missing local path")
+            } else {
+                null
+            }
+            val root = if (localPath != null) {
+                DocumentFile.fromFile(File(localPath))
             } else DocumentFile.fromTreeUri(context, userTree) ?: return false
             fun directory(parent: DocumentFile, name: String): DocumentFile =
                 (parent.findFile(name) ?: parent.createDirectory(name))
                     ?.takeIf { it.isDirectory } ?: throw IOException("Cannot create $name")
             val config = directory(root, "config")
             val targetRoot = directory(config, "mm3d-local")
-            if (isLocalStorage(context)) {
-                java.io.File(org.citra.citra_emu.utils.DekuiStorage.root(context),"config/mm3d-local/menu-font.otf").delete()
-                val font=java.io.File(org.citra.citra_emu.utils.DekuiStorage.root(context),"config/mm3d-local/menu-font.ttf")
+            if (localPath != null) {
+                File(localPath, "config/mm3d-local/menu-font.otf").delete()
+                val font = File(localPath, "config/mm3d-local/menu-font.ttf")
                 if (!font.isFile || font.length()==0L) {
                     val atomic=android.util.AtomicFile(font)
                     val output=atomic.startWrite()

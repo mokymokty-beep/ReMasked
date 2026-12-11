@@ -2,6 +2,8 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <stdexcept>
+
 #include "common/alignment.h"
 #include "common/assert.h"
 #include "common/microprofile.h"
@@ -58,8 +60,9 @@ GLsizeiptr OGLStreamBuffer::GetSize() const {
 }
 
 std::tuple<u8*, GLintptr, bool> OGLStreamBuffer::Map(GLsizeiptr size, GLintptr alignment) {
-    ASSERT_MSG(size <= buffer_size, "Requested size {} exceeds buffer size {}", size, buffer_size);
-    ASSERT(alignment <= buffer_size);
+    if (size < 0 || size > buffer_size || alignment < 0 || alignment > buffer_size) {
+        throw std::out_of_range("OpenGL stream buffer mapping exceeds buffer bounds");
+    }
     mapped_size = size;
 
     if (alignment > 0) {
@@ -88,6 +91,10 @@ std::tuple<u8*, GLintptr, bool> OGLStreamBuffer::Map(GLsizeiptr size, GLintptr a
         mapped_ptr = static_cast<u8*>(
             glMapBufferRange(gl_target, buffer_pos, buffer_size - buffer_pos, flags));
         mapped_offset = buffer_pos;
+    }
+
+    if (!mapped_ptr) {
+        throw std::runtime_error("Failed to map OpenGL stream buffer");
     }
 
     return std::make_tuple(mapped_ptr + buffer_pos - mapped_offset, buffer_pos, invalidate);

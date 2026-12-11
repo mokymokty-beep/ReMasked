@@ -13,6 +13,7 @@ import android.provider.DocumentsContract
 import androidx.activity.result.ActivityResultLauncher
 import androidx.documentfile.provider.DocumentFile
 import androidx.preference.PreferenceManager
+import java.io.File
 import org.citra.citra_emu.CitraApplication
 
 object PermissionsHandler {
@@ -21,21 +22,21 @@ object PermissionsHandler {
         PreferenceManager.getDefaultSharedPreferences(CitraApplication.appContext)
 
     fun hasWriteAccess(context: Context): Boolean {
-        if (DekuiAndroidSetup.isLocalStorage(context)) {
-            val root = org.citra.citra_emu.utils.DekuiStorage.root(context)
+        val uri = citraDirectory
+        if (uri.scheme == "file") {
+            val root = uri.path?.let(::File) ?: return false
             return root.isDirectory && root.canWrite()
         }
         try {
-            if (citraDirectory.toString().isEmpty()) {
+            if (uri == Uri.EMPTY || uri.toString().isEmpty()) {
                 return false
             }
 
-            val uri = citraDirectory
             val takeFlags =
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             context.contentResolver.takePersistableUriPermission(uri, takeFlags)
             val root = DocumentFile.fromTreeUri(context, uri)
-            if (root != null && root.exists()) {
+            if (root != null && root.exists() && root.isDirectory && root.canWrite()) {
                 return true
             }
 
@@ -52,8 +53,15 @@ object PermissionsHandler {
 
     val citraDirectory: Uri
         get() {
-            val directoryString = preferences.getString(CITRA_DIRECTORY, "")
-            return Uri.parse(directoryString)
+            return try {
+                Uri.parse(preferences.getString(CITRA_DIRECTORY, "").orEmpty())
+            } catch (e: Exception) {
+                android.util.Log.e(
+                    "PermissionsHandler",
+                    "Cannot parse user directory URI, error: ${e.message}"
+                )
+                Uri.EMPTY
+            }
         }
 
     fun setCitraDirectory(uriString: String?) =
