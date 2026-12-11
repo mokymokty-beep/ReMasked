@@ -25,6 +25,7 @@ using VideoCore::SurfaceFlagBits;
 using VideoCore::SurfaceType;
 using VideoCore::TextureType;
 
+constexpr GLsizeiptr TEXTURE_UPLOAD_RING_SIZE = 8 * 1024 * 1024;
 constexpr GLenum TEMP_UNIT = GL_TEXTURE15;
 
 constexpr FormatTuple DEFAULT_TUPLE = {GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE};
@@ -118,7 +119,7 @@ static constexpr std::array<FormatTuple, 8> CUSTOM_TUPLES = {{
 
 TextureRuntime::TextureRuntime(const Driver& driver_, VideoCore::RendererBase& renderer_)
     : driver{driver_}, renderer{renderer_}, blit_helper{driver},
-      texture_upload_buffer{driver, GL_PIXEL_UNPACK_BUFFER, 64 * 1024 * 1024, false} {
+      texture_upload_buffer{driver, GL_PIXEL_UNPACK_BUFFER, TEXTURE_UPLOAD_RING_SIZE, false} {
     for (std::size_t i = 0; i < draw_fbos.size(); ++i) {
         draw_fbos[i].Create();
         read_fbos[i].Create();
@@ -444,10 +445,16 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                         tuple.type, reinterpret_cast<const void*>(pbo_offset));
         runtime->texture_upload_buffer.FenceUpload();
     } else {
-        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        // Deleting a buffer still referenced by queued GL commands is deferred by OpenGL;
+        // this avoids waiting for a large upload to finish on the CPU.
+        OGLBuffer temporary_upload_buffer;
+        temporary_upload_buffer.Create();
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, temporary_upload_buffer.handle);
+        glBufferData(GL_PIXEL_UNPACK_BUFFER, static_cast<GLsizeiptr>(staging.size),
+                     staging.mapped.data(), GL_STREAM_DRAW);
         glTexSubImage2D(GL_TEXTURE_2D, upload.texture_level, upload.texture_rect.left,
                         upload.texture_rect.bottom, unscaled_width, unscaled_height, tuple.format,
-                        tuple.type, staging.mapped.data());
+                        tuple.type, nullptr);
     }
     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, static_cast<GLuint>(previous_pbo));
 

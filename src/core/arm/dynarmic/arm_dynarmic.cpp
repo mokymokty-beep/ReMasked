@@ -1886,6 +1886,7 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
     // clears the cache when this reservation fills, preventing unbounded growth.
     constexpr std::size_t kJitCodeCacheSize = 128 * 1024 * 1024;
     config.code_cache_size = kJitCodeCacheSize;
+    config.optimizations |= Dynarmic::OptimizationFlag::FastDispatch;
     config.optimizations |= Dynarmic::OptimizationFlag::BlockLinking;
     config.optimizations |= Dynarmic::OptimizationFlag::ReturnStackBuffer;
     config.recompile_on_fastmem_failure = true;

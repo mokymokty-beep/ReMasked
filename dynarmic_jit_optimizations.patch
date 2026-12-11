@@ -22,18 +22,23 @@ index bbdf925ff471bc111016c079b43c3f7c5b62e30e..15ff66291a8e89c2793125d42931277a
  IR::Block A32AddressSpace::GenerateIR(IR::LocationDescriptor descriptor) const {
      IR::Block ir_block = A32::Translate(A32::LocationDescriptor{descriptor}, conf.callbacks, {conf.arch_version, conf.define_unpredictable_behaviour, conf.hook_hint_instructions});
  
-@@ -316,6 +321,30 @@ void A32AddressSpace::EmitPrelude() {
+@@ -316,6 +321,35 @@ void A32AddressSpace::EmitPrelude() {
              code.B(LE, return_from_run_code);
          }
  
 +        if (conf.HasOptimization(OptimizationFlag::FastDispatch)) {
++            // The dispatch key is PC in the low 32 bits and the complete
++            // location-state descriptor (T/E, IT state, and FPSCR mode) above it.
 +            code.LDR(W0, Xstate, offsetof(A32JitState, regs) + sizeof(u32) * 15);
++            code.LDR(Wscratch1, Xstate, offsetof(A32JitState, upper_location_descriptor));
++            code.LSL(Xscratch1, Xscratch1, 32);
++            code.ORR(X0, X0, Xscratch1);
 +            for (size_t i = 0; i < A32JitState::FastDispatchCount; ++i) {
 +                oaknut::Label next;
-+                code.LDR(Wscratch0, Xstate,
++                code.LDR(Xscratch0, Xstate,
 +                         offsetof(A32JitState, fast_dispatch_descriptors) +
-+                             i * sizeof(u32));
-+                code.CMP(W0, Wscratch0);
++                             i * sizeof(u64));
++                code.CMP(X0, Xscratch0);
 +                code.B(NE, next);
 +                code.LDR(Xscratch0, Xstate,
 +                         offsetof(A32JitState, fast_dispatch_codeptrs) +
@@ -53,12 +58,12 @@ index bbdf925ff471bc111016c079b43c3f7c5b62e30e..15ff66291a8e89c2793125d42931277a
          code.LDR(X0, l_this);
          code.MOV(X1, Xstate);
          code.LDR(Xscratch0, l_addr);
-@@ -323,7 +352,21 @@ void A32AddressSpace::EmitPrelude() {
+@@ -323,7 +357,21 @@ void A32AddressSpace::EmitPrelude() {
          code.BR(X0);
  
          const auto fn = [](A32AddressSpace& self, A32JitState& context) -> CodePtr {
 -            return self.GetOrEmit(context.GetLocationDescriptor());
-+            const u32 key = A32::LocationDescriptor{context.GetLocationDescriptor()}.PC();
++            const u64 key = context.GetLocationDescriptor().Value();
 +            const CodePtr code_ptr = self.GetOrEmit(context.GetLocationDescriptor());
 +            size_t victim = 0;
 +            u32 lowest_age = context.fast_dispatch_ages[0];
@@ -148,7 +153,7 @@ index 978bf84ad2bfcfe2638358f2c4b9e46ccda4d3ea..882a40ef4b6cb1b56c109d5562e5fbf3
  
  struct A32JitState {
 +    A32JitState() {
-+        fast_dispatch_descriptors.fill(~u32{0});
++        fast_dispatch_descriptors.fill(~u64{0});
 +        fast_dispatch_codeptrs.fill(0);
 +        fast_dispatch_ages.fill(0);
 +    }
@@ -156,16 +161,18 @@ index 978bf84ad2bfcfe2638358f2c4b9e46ccda4d3ea..882a40ef4b6cb1b56c109d5562e5fbf3
      u32 cpsr_nzcv = 0;
      u32 cpsr_q = 0;
      u32 cpsr_jaifm = 0;
-@@ -32,2 +38,14 @@
+@@ -32,2 +38,16 @@
      u32 exclusive_state = 0;
 +    static constexpr size_t FastDispatchCount = 64;
-+    std::array<u32, FastDispatchCount> fast_dispatch_descriptors{};
++    // This state is owned by one Jit instance. Dispatch and cache invalidation
++    // both run on its execution thread; external invalidations only request a halt.
++    std::array<u64, FastDispatchCount> fast_dispatch_descriptors{};
 +    std::array<u64, FastDispatchCount> fast_dispatch_codeptrs{};
 +    std::array<u32, FastDispatchCount> fast_dispatch_ages{};
 +    u32 fast_dispatch_next = 0;
 +
 +    void ResetFastDispatch() {
-+        fast_dispatch_descriptors.fill(~u32{0});
++        fast_dispatch_descriptors.fill(~u64{0});
 +        fast_dispatch_codeptrs.fill(0);
 +        fast_dispatch_ages.fill(0);
 +        fast_dispatch_next = 0;
@@ -195,12 +202,20 @@ index d4fe9a9cb77ca3b5965cf5c299fd8eb35a308eca..f15bd7d637e1c1a98f71ccfd5b4f7e64
  IR::Block A64AddressSpace::GenerateIR(IR::LocationDescriptor descriptor) const {
      const auto get_code = [this](u64 vaddr) { return conf.callbacks->MemoryReadCode(vaddr); };
      IR::Block ir_block = A64::Translate(A64::LocationDescriptor{descriptor}, get_code,
-@@ -492,6 +497,30 @@ void A64AddressSpace::EmitPrelude() {
+@@ -492,6 +497,38 @@ void A64AddressSpace::EmitPrelude() {
              code.B(LE, return_from_run_code);
          }
  
 +        if (conf.HasOptimization(OptimizationFlag::FastDispatch)) {
-+            code.LDR(X0, Xstate, offsetof(A64JitState, pc));
++            // Match GetLocationDescriptor(): masked PC in low bits, FPCR mode flags
++            // in the upper descriptor bits. This avoids aliasing code across FPCR states.
++            code.MOV(Wscratch0, A64::LocationDescriptor::fpcr_mask);
++            code.LDR(W0, Xstate, offsetof(A64JitState, fpcr));
++            code.LDR(X1, Xstate, offsetof(A64JitState, pc));
++            code.AND(W0, W0, Wscratch0);
++            code.AND(X1, X1, A64::LocationDescriptor::pc_mask);
++            code.LSL(X0, X0, A64::LocationDescriptor::fpcr_shift);
++            code.ORR(X0, X0, X1);
 +            for (size_t i = 0; i < A64JitState::FastDispatchCount; ++i) {
 +                oaknut::Label next;
 +                code.LDR(Xscratch0, Xstate,
@@ -226,12 +241,12 @@ index d4fe9a9cb77ca3b5965cf5c299fd8eb35a308eca..f15bd7d637e1c1a98f71ccfd5b4f7e64
          code.LDR(X0, l_this);
          code.MOV(X1, Xstate);
          code.LDR(Xscratch0, l_addr);
-@@ -499,7 +528,21 @@ void A64AddressSpace::EmitPrelude() {
+@@ -499,7 +536,21 @@ void A64AddressSpace::EmitPrelude() {
          code.BR(X0);
  
          const auto fn = [](A64AddressSpace& self, A64JitState& context) -> CodePtr {
 -            return self.GetOrEmit(context.GetLocationDescriptor());
-+            const u64 key = context.pc & A64::LocationDescriptor::pc_mask;
++            const u64 key = context.GetLocationDescriptor().Value();
 +            const CodePtr code_ptr = self.GetOrEmit(context.GetLocationDescriptor());
 +            size_t victim = 0;
 +            u32 lowest_age = context.fast_dispatch_ages[0];
@@ -329,11 +344,13 @@ index 215e6987f30768d095009f2dc3c0fa19038d09d9..76c7d68f97db402868f79c49a745a83b
      std::array<u64, 31> reg{};
      u64 sp = 0;
      u64 pc = 0;
-@@ -26,6 +32,18 @@ struct A64JitState {
+@@ -26,6 +32,20 @@ struct A64JitState {
  
      u32 fpsr = 0;
      u32 fpcr = 0;
 +    static constexpr size_t FastDispatchCount = 64;
++    // This state is owned by one Jit instance. Dispatch and cache invalidation
++    // both run on its execution thread; external invalidations only request a halt.
 +    std::array<u64, FastDispatchCount> fast_dispatch_descriptors{};
 +    std::array<u64, FastDispatchCount> fast_dispatch_codeptrs{};
 +    std::array<u32, FastDispatchCount> fast_dispatch_ages{};
