@@ -643,18 +643,33 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
         curr_shader_manager->ApplyTo(state, accurate_mul);
         state.Apply();
 
-        std::size_t max_vertices = 3 * (VERTEX_BUFFER_SIZE / (3 * sizeof(HardwareVertex)));
-        for (std::size_t base_vertex = 0; base_vertex < vertex_batch.size();
-             base_vertex += max_vertices) {
-            const std::size_t vertices = std::min(max_vertices, vertex_batch.size() - base_vertex);
-            const std::size_t vertex_size = vertices * sizeof(HardwareVertex);
-
-            const auto [vbo, offset, _] = vertex_buffer.Map(vertex_size, sizeof(HardwareVertex));
-            std::memcpy(vbo, vertex_batch.data() + base_vertex, vertex_size);
-            vertex_buffer.Unmap(vertex_size);
-
-            glDrawArrays(GL_TRIANGLES, static_cast<GLint>(offset / sizeof(HardwareVertex)),
-                         static_cast<GLsizei>(vertices));
+        const GLsizei vertex_count = static_cast<GLsizei>(vertex_batch.size());
+        const std::size_t vertex_size = vertex_count * sizeof(HardwareVertex);
+        if (vertex_size <= VERTEX_BUFFER_SIZE) {
+            const auto [vbo, offset, _] =
+                vertex_buffer.Map(static_cast<GLsizeiptr>(vertex_size),
+                                  sizeof(HardwareVertex));
+            std::memcpy(vbo, vertex_batch.data(), vertex_size);
+            vertex_buffer.Unmap(static_cast<GLsizeiptr>(vertex_size));
+            glDrawArrays(GL_TRIANGLES,
+                         static_cast<GLint>(offset / sizeof(HardwareVertex)), vertex_count);
+        } else {
+            const std::size_t max_vertices =
+                VERTEX_BUFFER_SIZE / sizeof(HardwareVertex);
+            for (std::size_t base_vertex = 0; base_vertex < vertex_batch.size();
+                 base_vertex += max_vertices) {
+                const std::size_t vertices =
+                    std::min(max_vertices, vertex_batch.size() - base_vertex);
+                const std::size_t chunk_size = vertices * sizeof(HardwareVertex);
+                const auto [vbo, offset, _] =
+                    vertex_buffer.Map(static_cast<GLsizeiptr>(chunk_size),
+                                      sizeof(HardwareVertex));
+                std::memcpy(vbo, vertex_batch.data() + base_vertex, chunk_size);
+                vertex_buffer.Unmap(static_cast<GLsizeiptr>(chunk_size));
+                glDrawArrays(GL_TRIANGLES,
+                             static_cast<GLint>(offset / sizeof(HardwareVertex)),
+                             static_cast<GLsizei>(vertices));
+            }
         }
     }
 
@@ -1037,18 +1052,28 @@ void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
     const auto [uniforms, offset, invalidate] =
         uniform_buffer.Map(uniform_size, uniform_buffer_alignment);
 
+    const auto bind_uniform_range = [&](u32 binding, GLsizeiptr offset, GLsizeiptr size) {
+        if (uniform_range_handles[binding] == uniform_buffer.GetHandle() &&
+            uniform_range_offsets[binding] == offset &&
+            uniform_range_sizes[binding] == size) {
+            return;
+        }
+        glBindBufferRange(GL_UNIFORM_BUFFER, binding, uniform_buffer.GetHandle(), offset, size);
+        uniform_range_handles[binding] = uniform_buffer.GetHandle();
+        uniform_range_offsets[binding] = offset;
+        uniform_range_sizes[binding] = size;
+    };
+
     if (vs_data_dirty || invalidate) {
         std::memcpy(uniforms + used_bytes, &vs_data, sizeof(vs_data));
-        glBindBufferRange(GL_UNIFORM_BUFFER, UniformBindings::VSData, uniform_buffer.GetHandle(),
-                          offset + used_bytes, sizeof(vs_data));
+        bind_uniform_range(UniformBindings::VSData, offset + used_bytes, sizeof(vs_data));
         vs_data_dirty = false;
         used_bytes += uniform_size_aligned_vs;
     }
 
     if (fs_data_dirty || invalidate) {
         std::memcpy(uniforms + used_bytes, &fs_data, sizeof(fs_data));
-        glBindBufferRange(GL_UNIFORM_BUFFER, UniformBindings::FSData, uniform_buffer.GetHandle(),
-                          offset + used_bytes, sizeof(fs_data));
+        bind_uniform_range(UniformBindings::FSData, offset + used_bytes, sizeof(fs_data));
         fs_data_dirty = false;
         used_bytes += uniform_size_aligned_fs;
     }
@@ -1057,8 +1082,8 @@ void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
         VSPicaUniformData vs_uniforms;
         vs_uniforms.SetFromRegs(pica.vs_setup);
         std::memcpy(uniforms + used_bytes, &vs_uniforms, sizeof(vs_uniforms));
-        glBindBufferRange(GL_UNIFORM_BUFFER, UniformBindings::VSPicaData,
-                          uniform_buffer.GetHandle(), offset + used_bytes, sizeof(vs_uniforms));
+        bind_uniform_range(UniformBindings::VSPicaData, offset + used_bytes,
+                           sizeof(vs_uniforms));
         pica.vs_setup.uniforms_dirty = false;
         used_bytes += uniform_size_aligned_vs_pica;
     }

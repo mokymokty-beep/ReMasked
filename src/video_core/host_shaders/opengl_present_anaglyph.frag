@@ -22,11 +22,12 @@ layout(location = 0) out vec4 color;
 layout(binding = 0) uniform sampler2D color_texture;
 layout(binding = 1) uniform sampler2D color_texture_r;
 
-uniform vec4 resolution;
 uniform int layer;
 
 void main() {
-    vec4 color_tex_l = texture(color_texture, frag_tex_coord);
-    vec4 color_tex_r = texture(color_texture_r, frag_tex_coord);
-    color = vec4(color_tex_l.rgb*l+color_tex_r.rgb*r, color_tex_l.a);
+    vec4 color_tex_l = textureLod(color_texture, frag_tex_coord, 0.0);
+    vec4 color_tex_r = textureLod(color_texture_r, frag_tex_coord, 0.0);
+    // Dubois matrices map linearized/stereo channel contributions; preserve alpha from left eye.
+    vec3 anaglyph = clamp(color_tex_l.rgb * l + color_tex_r.rgb * r, 0.0, 1.0);
+    color = vec4(anaglyph, color_tex_l.a);
 }

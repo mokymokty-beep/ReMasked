@@ -8,10 +8,12 @@
 
 #pragma once
 
+#include <array>
 #include <memory>
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <boost/container/flat_set.hpp>
 #include <boost/serialization/export.hpp>
@@ -234,6 +236,7 @@ private:
 
     // Lists all threadsthat aren't deleted.
     std::vector<std::shared_ptr<Thread>> thread_list;
+    std::array<std::pair<u32, Thread*>, 256> skipped_threads{};
 
     Core1ScheduleMode current_schedule_mode{};
     CpuLimiterSingle single_time_limiter;

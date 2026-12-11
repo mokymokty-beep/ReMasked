@@ -86,6 +86,10 @@ object SettingKeys {
     external fun cardboard_y_shift(): String
     external fun filter_mode(): String
     external fun pp_shader_name(): String
+    external fun shader_uniform_slot_0(): String
+    external fun shader_uniform_slot_1(): String
+    external fun shader_uniform_slot_2(): String
+    external fun shader_uniform_slot_3(): String
     external fun anaglyph_shader_name(): String
     external fun dump_textures(): String
     external fun custom_textures(): String

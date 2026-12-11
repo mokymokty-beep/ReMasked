@@ -1715,7 +1715,8 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                         !pipeline_info.state.depth_stencil.stencil_test_enable) {
                         const auto& replay = pica.GetCpuVertexReplay();
                         const unsigned attributes = burst_flame ? 5 : 3;
-                        std::vector<MM3D::BurstParticleInterpolation::Vertex> inputs(replay.Inputs().size());
+                        auto& inputs = burst_particle_inputs;
+                        inputs.resize(replay.Inputs().size());
                         for (unsigned i = 0; i < inputs.size(); ++i)
                             for (unsigned a = 0; a < attributes; ++a)
                                 for (unsigned c = 0; c < 4; ++c)
@@ -1759,7 +1760,8 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                                 stages[i].const_color,stages[i].scales_raw};
                         if(MM3D::SnowInterpolation::Material(tev)) {
                             const auto& replay=pica.GetCpuVertexReplay();
-                            std::vector<MM3D::SnowInterpolation::Vertex> inputs(replay.Inputs().size());
+                            auto& inputs = forest_particle_inputs;
+                            inputs.resize(replay.Inputs().size());
                             for(unsigned i=0;i<inputs.size();++i)for(unsigned a=0;a<3;++a)for(unsigned c=0;c<4;++c)
                                 inputs[i][a][c]=replay.Inputs()[i][a][c].ToFloat32();
                             if(const auto quads=MM3D::SnowInterpolation::Decode(inputs,replay.Order())) {
@@ -1788,7 +1790,8 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                         blend.color_write_mask == 15 && pipeline_info.state.depth_stencil.depth_test_enable &&
                         !pipeline_info.state.depth_stencil.stencil_test_enable) {
                         const auto& replay = pica.GetCpuVertexReplay();
-                        std::vector<MM3D::ForestParticleInterpolation::Vertex> inputs(replay.Inputs().size());
+                        auto& inputs = forest_particle_inputs;
+                        inputs.resize(replay.Inputs().size());
                         for (unsigned i = 0; i < inputs.size(); ++i)
                             for (unsigned a = 0; a < 3; ++a)
                                 for (unsigned c = 0; c < 4; ++c)
@@ -1944,7 +1947,8 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                        !pipeline_info.state.depth_stencil.stencil_test_enable && regs.texturing.main_config.texture0_enable &&
                        !regs.texturing.main_config.texture1_enable && !regs.texturing.main_config.texture2_enable) {
                         const auto& replay=pica.GetCpuVertexReplay();
-                        std::vector<MM3D::LeafParticleInterpolation::Vertex> inputs(replay.Inputs().size());
+                        auto& inputs = leaf_particle_inputs;
+                        inputs.resize(replay.Inputs().size());
                         for(unsigned i=0;i<inputs.size();++i)for(unsigned a=0;a<4;++a)for(unsigned c=0;c<4;++c)
                             inputs[i][a][c]=replay.Inputs()[i][a][c].ToFloat32();
                         if(const auto leaves=MM3D::LeafParticleInterpolation::Decode(inputs,replay.Order())) {

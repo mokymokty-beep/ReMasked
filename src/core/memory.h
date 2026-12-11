@@ -268,6 +268,7 @@ class MemorySystem {
 public:
     explicit MemorySystem(Core::System& system);
     ~MemorySystem();
+    std::optional<uintptr_t> GetFastmemPointer() const;
 
     /**
      * Maps an allocated buffer onto a region of the emulated process address space.

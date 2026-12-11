@@ -5,6 +5,17 @@
 #include <array>
 #include <csignal>
 #include <cstring>
+#include <cstdint>
+#include <optional>
+#if defined(__ANDROID__) || defined(__linux__)
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 1
+#endif
+#endif
 #include <boost/serialization/array.hpp>
 #include <boost/serialization/binary_object.hpp>
 #include "audio_core/dsp_interface.h"
@@ -43,6 +54,90 @@ constexpr u32 SIGSEGV = 11;
 #endif
 
 namespace Memory {
+
+#if defined(__ANDROID__) || defined(__linux__)
+class MappedBacking {
+public:
+    MappedBacking() = default;
+    explicit MappedBacking(std::size_t size) : size(size) {
+#if defined(SYS_memfd_create)
+        fd = static_cast<int>(syscall(SYS_memfd_create, "citra-fastmem", MFD_CLOEXEC));
+#endif
+        if (fd >= 0) {
+            if (ftruncate(fd, static_cast<off_t>(size)) != 0) {
+                close(fd);
+                fd = -1;
+            } else {
+                pointer = static_cast<u8*>(
+                    mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+                if (pointer == MAP_FAILED) {
+                    pointer = nullptr;
+                    close(fd);
+                    fd = -1;
+                }
+            }
+        }
+        if (!pointer) {
+#ifdef MAP_NORESERVE
+            pointer = static_cast<u8*>(mmap(
+                nullptr, size, PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
+#else
+            pointer = static_cast<u8*>(mmap(
+                nullptr, size, PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+#endif
+            if (pointer == MAP_FAILED) {
+                pointer = nullptr;
+            }
+        }
+        ASSERT_MSG(pointer != nullptr, "Failed to allocate backing memory");
+    }
+
+    ~MappedBacking() {
+        if (pointer) {
+            munmap(pointer, size);
+        }
+        if (fd >= 0) {
+            close(fd);
+        }
+    }
+
+    MappedBacking(const MappedBacking&) = delete;
+    MappedBacking& operator=(const MappedBacking&) = delete;
+
+    u8* Get() {
+        return pointer;
+    }
+    const u8* Get() const {
+        return pointer;
+    }
+    int Fd() const {
+        return fd;
+    }
+
+private:
+    u8* pointer = nullptr;
+    std::size_t size = 0;
+    int fd = -1;
+};
+#else
+class MappedBacking {
+public:
+    explicit MappedBacking(std::size_t size) : storage(std::make_unique<u8[]>(size)) {}
+    u8* Get() {
+        return storage.get();
+    }
+    const u8* Get() const {
+        return storage.get();
+    }
+    int Fd() const {
+        return -1;
+    }
+private:
+    std::unique_ptr<u8[]> storage;
+};
+#endif
 
 void PageTable::Clear() {
     pointers.raw.fill(nullptr);
@@ -100,12 +195,11 @@ private:
 
 class MemorySystem::Impl {
 public:
-    // Visual Studio would try to allocate these on compile time
-    // if they are std::array which would exceed the memory limit.
-    std::unique_ptr<u8[]> fcram = std::make_unique<u8[]>(Memory::FCRAM_N3DS_SIZE);
-    std::unique_ptr<u8[]> vram = std::make_unique<u8[]>(Memory::VRAM_SIZE);
-    std::unique_ptr<u8[]> n3ds_extra_ram = std::make_unique<u8[]>(Memory::N3DS_EXTRA_RAM_SIZE);
-    std::unique_ptr<u8[]> dsp_ram = std::make_unique<u8[]>(Memory::DSP_RAM_SIZE);
+    MappedBacking fcram{Memory::FCRAM_N3DS_SIZE};
+    MappedBacking vram{Memory::VRAM_SIZE};
+    MappedBacking n3ds_extra_ram{Memory::N3DS_EXTRA_RAM_SIZE};
+    MappedBacking dsp_ram{Memory::DSP_RAM_SIZE};
+    uintptr_t fastmem_base = 0;
 
     Core::System& system;
     std::shared_ptr<PageTable> current_page_table = nullptr;
@@ -120,17 +214,18 @@ public:
     PAddr plugin_fb_address{};
 
     Impl(Core::System& system_);
+    ~Impl();
 
     const u8* GetPtr(Region r) const {
         switch (r) {
         case Region::VRAM:
-            return vram.get();
+            return vram.Get();
         case Region::DSP:
-            return dsp_ram.get();
+            return dsp_ram.Get();
         case Region::FCRAM:
-            return fcram.get();
+            return fcram.Get();
         case Region::N3DS:
-            return n3ds_extra_ram.get();
+            return n3ds_extra_ram.Get();
         default:
             UNREACHABLE();
         }
@@ -139,13 +234,13 @@ public:
     u8* GetPtr(Region r) {
         switch (r) {
         case Region::VRAM:
-            return vram.get();
+            return vram.Get();
         case Region::DSP:
-            return dsp_ram.get();
+            return dsp_ram.Get();
         case Region::FCRAM:
-            return fcram.get();
+            return fcram.Get();
         case Region::N3DS:
-            return n3ds_extra_ram.get();
+            return n3ds_extra_ram.Get();
         default:
             UNREACHABLE();
         }
@@ -349,12 +444,12 @@ private:
     void serialize(Archive& ar, const unsigned int file_version) {
         bool save_n3ds_ram = Settings::values.is_new_3ds.GetValue();
         ar & save_n3ds_ram;
-        ar& boost::serialization::make_binary_object(vram.get(), Memory::VRAM_SIZE);
+        ar& boost::serialization::make_binary_object(vram.Get(), Memory::VRAM_SIZE);
         ar& boost::serialization::make_binary_object(
-            fcram.get(), save_n3ds_ram ? Memory::FCRAM_N3DS_SIZE : Memory::FCRAM_SIZE);
+            fcram.Get(), save_n3ds_ram ? Memory::FCRAM_N3DS_SIZE : Memory::FCRAM_SIZE);
         ar& boost::serialization::make_binary_object(
-            n3ds_extra_ram.get(), save_n3ds_ram ? Memory::N3DS_EXTRA_RAM_SIZE : 0);
-        ar& boost::serialization::make_binary_object(dsp_ram.get(), Memory::DSP_RAM_SIZE);
+            n3ds_extra_ram.Get(), save_n3ds_ram ? Memory::N3DS_EXTRA_RAM_SIZE : 0);
+        ar& boost::serialization::make_binary_object(dsp_ram.Get(), Memory::DSP_RAM_SIZE);
         ar & cache_marker;
         ar & page_table_list;
         // dsp is set from Core::System at startup
@@ -398,7 +493,65 @@ MemorySystem::Impl::Impl(Core::System& system_)
     : system{system_}, fcram_mem(std::make_shared<BackingMemImpl<Region::FCRAM>>(*this)),
       vram_mem(std::make_shared<BackingMemImpl<Region::VRAM>>(*this)),
       n3ds_extra_ram_mem(std::make_shared<BackingMemImpl<Region::N3DS>>(*this)),
-      dsp_mem(std::make_shared<BackingMemImpl<Region::DSP>>(*this)) {}
+      dsp_mem(std::make_shared<BackingMemImpl<Region::DSP>>(*this)) {
+#if defined(__ANDROID__) || defined(__linux__)
+    constexpr std::size_t fastmem_size = std::size_t{4} * 1024 * 1024 * 1024;
+    void* reservation = mmap(nullptr, fastmem_size, PROT_READ | PROT_WRITE,
+#ifdef MAP_NORESERVE
+                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
+#else
+                             MAP_PRIVATE | MAP_ANONYMOUS,
+#endif
+                             -1, 0);
+    if (reservation == MAP_FAILED) {
+        LOG_CRITICAL(HW_Memory, "Failed to reserve 4 GiB fastmem address space");
+        fastmem_base = 0;
+        return;
+    }
+    fastmem_base = reinterpret_cast<uintptr_t>(reservation);
+    if (mprotect(reservation, fastmem_size, PROT_NONE) != 0) {
+        munmap(reservation, fastmem_size);
+        fastmem_base = 0;
+        LOG_CRITICAL(HW_Memory, "Failed to protect 4 GiB fastmem address space");
+        return;
+    }
+
+    const auto map_alias = [this](int fd, u32 guest_offset, std::size_t size) {
+        if (fd < 0) {
+            fastmem_base = 0;
+            return false;
+        }
+        void* target = reinterpret_cast<void*>(fastmem_base + guest_offset);
+        void* mapped = mmap(target, size, PROT_READ | PROT_WRITE,
+                            MAP_SHARED | MAP_FIXED, fd, 0);
+        if (mapped == MAP_FAILED) {
+            fastmem_base = 0;
+            return false;
+        }
+        return true;
+    };
+
+    if (!map_alias(fcram.Fd(), LINEAR_HEAP_VADDR, LINEAR_HEAP_SIZE) ||
+        !map_alias(fcram.Fd(), FCRAM_PADDR, FCRAM_N3DS_SIZE) ||
+        !map_alias(fcram.Fd(), NEW_LINEAR_HEAP_VADDR, FCRAM_N3DS_SIZE) ||
+        !map_alias(vram.Fd(), VRAM_VADDR, VRAM_SIZE) ||
+        !map_alias(n3ds_extra_ram.Fd(), N3DS_EXTRA_RAM_VADDR, N3DS_EXTRA_RAM_SIZE) ||
+        !map_alias(dsp_ram.Fd(), DSP_RAM_VADDR, DSP_RAM_SIZE)) {
+        munmap(reservation, fastmem_size);
+        fastmem_base = 0;
+        LOG_CRITICAL(HW_Memory, "Failed to map backing regions into fastmem arena");
+    }
+#endif
+}
+
+MemorySystem::Impl::~Impl() {
+#if defined(__ANDROID__) || defined(__linux__)
+    if (fastmem_base) {
+        munmap(reinterpret_cast<void*>(fastmem_base), std::size_t{4} * 1024 * 1024 * 1024);
+        fastmem_base = 0;
+    }
+#endif
+}
 
 MemorySystem::MemorySystem(Core::System& system) : impl(std::make_unique<Impl>(system)) {}
 MemorySystem::~MemorySystem() = default;
@@ -416,6 +569,13 @@ void MemorySystem::SetCurrentPageTable(std::shared_ptr<PageTable> page_table) {
 
 std::shared_ptr<PageTable> MemorySystem::GetCurrentPageTable() const {
     return impl->current_page_table;
+}
+
+std::optional<uintptr_t> MemorySystem::GetFastmemPointer() const {
+    if (impl->fastmem_base == 0) {
+        return std::nullopt;
+    }
+    return impl->fastmem_base;
 }
 
 void MemorySystem::RasterizerFlushVirtualRegion(VAddr start, u32 size, FlushMode mode) {
@@ -1268,18 +1428,18 @@ void MemorySystem::CopyBlock(const Kernel::Process& dest_process,
 }
 
 u32 MemorySystem::GetFCRAMOffset(const u8* pointer) const {
-    ASSERT(pointer >= impl->fcram.get() && pointer <= impl->fcram.get() + Memory::FCRAM_N3DS_SIZE);
-    return static_cast<u32>(pointer - impl->fcram.get());
+    ASSERT(pointer >= impl->fcram.Get() && pointer <= impl->fcram.Get() + Memory::FCRAM_N3DS_SIZE);
+    return static_cast<u32>(pointer - impl->fcram.Get());
 }
 
 u8* MemorySystem::GetFCRAMPointer(std::size_t offset) {
     ASSERT(offset <= Memory::FCRAM_N3DS_SIZE);
-    return impl->fcram.get() + offset;
+    return impl->fcram.Get() + offset;
 }
 
 const u8* MemorySystem::GetFCRAMPointer(std::size_t offset) const {
     ASSERT(offset <= Memory::FCRAM_N3DS_SIZE);
-    return impl->fcram.get() + offset;
+    return impl->fcram.Get() + offset;
 }
 
 MemoryRef MemorySystem::GetFCRAMRef(std::size_t offset) const {
@@ -1289,7 +1449,7 @@ MemoryRef MemorySystem::GetFCRAMRef(std::size_t offset) const {
 
 u8* MemorySystem::GetDspMemory(std::size_t offset) const {
     ASSERT(offset <= Memory::DSP_RAM_SIZE);
-    return impl->dsp_ram.get() + offset;
+    return impl->dsp_ram.Get() + offset;
 }
 
 } // namespace Memory

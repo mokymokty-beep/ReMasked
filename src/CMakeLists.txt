@@ -1,4 +1,6 @@
 # Enable modules to include each other's files
+# Prefer configured headers, which include platform-specific setting keys.
+include_directories(BEFORE "${CMAKE_CURRENT_BINARY_DIR}")
 include_directories(.)
 
 include(GenerateSettingKeys)

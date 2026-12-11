@@ -124,6 +124,9 @@ private:
     std::size_t uniform_size_aligned_vs_pica;
     std::size_t uniform_size_aligned_vs;
     std::size_t uniform_size_aligned_fs;
+    std::array<GLuint, 3> uniform_range_handles{};
+    std::array<GLintptr, 3> uniform_range_offsets{};
+    std::array<GLsizeiptr, 3> uniform_range_sizes{};
 
     OGLTexture texture_buffer_lut_lf;
     OGLTexture texture_buffer_lut_rg;

@@ -2,6 +2,9 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <algorithm>
+#include <cstring>
+
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "video_core/custom_textures/material.h"
@@ -114,7 +117,8 @@ static constexpr std::array<FormatTuple, 8> CUSTOM_TUPLES = {{
 } // Anonymous namespace
 
 TextureRuntime::TextureRuntime(const Driver& driver_, VideoCore::RendererBase& renderer_)
-    : driver{driver_}, renderer{renderer_}, blit_helper{driver} {
+    : driver{driver_}, renderer{renderer_}, blit_helper{driver},
+      texture_upload_buffer{driver, GL_PIXEL_UNPACK_BUFFER, 64 * 1024 * 1024, false} {
     for (std::size_t i = 0; i < draw_fbos.size(); ++i) {
         draw_fbos[i].Create();
         read_fbos[i].Create();
@@ -137,13 +141,13 @@ bool TextureRuntime::NeedsConversion(const Surface& surface) const {
 }
 
 VideoCore::StagingData TextureRuntime::FindStaging(u32 size, bool upload) {
-    if (size > staging_buffer.size()) {
-        staging_buffer.resize(size);
-    }
+    ASSERT_MSG(size <= staging_buffer.size(),
+               "Texture staging request exceeds fixed 64 MiB allocation");
+    const u32 staging_size = std::min(size, static_cast<u32>(staging_buffer.size()));
     return VideoCore::StagingData{
-        .size = size,
+        .size = staging_size,
         .offset = 0,
-        .mapped = std::span{staging_buffer.data(), size},
+        .mapped = std::span{staging_buffer.data(), staging_size},
     };
 }
 
@@ -427,9 +431,18 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
     glActiveTexture(TEMP_UNIT);
     glBindTexture(GL_TEXTURE_2D, Handle(0));
 
+    GLint previous_pbo = 0;
+    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &previous_pbo);
+    const auto [pbo, pbo_offset, _] =
+        runtime->texture_upload_buffer.Map(static_cast<GLsizeiptr>(staging.size), 4);
+    std::memcpy(pbo, staging.mapped.data(), staging.size);
+    runtime->texture_upload_buffer.Unmap(static_cast<GLsizeiptr>(staging.size));
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, runtime->texture_upload_buffer.GetHandle());
     glTexSubImage2D(GL_TEXTURE_2D, upload.texture_level, upload.texture_rect.left,
                     upload.texture_rect.bottom, unscaled_width, unscaled_height, tuple.format,
-                    tuple.type, staging.mapped.data());
+                    tuple.type, reinterpret_cast<const void*>(pbo_offset));
+    runtime->texture_upload_buffer.FenceUpload();
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, static_cast<GLuint>(previous_pbo));
 
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 

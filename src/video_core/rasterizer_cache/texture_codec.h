@@ -6,7 +6,11 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstring>
 #include <span>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include "common/alignment.h"
 #include "common/color.h"
 #include "video_core/rasterizer_cache/pixel_format.h"
@@ -68,6 +72,40 @@ constexpr void DecodePixel(const u8* source, u8* dest) {
         std::memcpy(dest, source, bytes_per_pixel);
     }
 }
+
+#if defined(__aarch64__)
+inline void DecodeRGBA8Block_NEON(const u8* source, u8* dest) {
+    // DecodeRGBA8 reverses RGBA to the renderer's ABGR-style output layout.
+    alignas(16) static const u8 indices_data[16] =
+        {3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12};
+    for (u32 offset = 0; offset < 32; offset += 16) {
+        const uint8x16_t block = vld1q_u8(source + offset);
+        const uint8x16_t reversed =
+            vqtbl1q_u8(block, vld1q_u8(indices_data));
+        vst1q_u8(dest + offset, reversed);
+    }
+}
+
+inline void DecodeRGB565Block_NEON(const u8* source, u8* dest) {
+    const uint16x8_t pixels = vreinterpretq_u16_u8(vld1q_u8(source));
+    const uint16x8_t r = vandq_u16(vshrq_n_u16(pixels, 11), vdupq_n_u16(0x1F));
+    const uint16x8_t g = vandq_u16(vshrq_n_u16(pixels, 5), vdupq_n_u16(0x3F));
+    const uint16x8_t b = vandq_u16(pixels, vdupq_n_u16(0x1F));
+
+    alignas(16) u16 red[8];
+    alignas(16) u16 green[8];
+    alignas(16) u16 blue[8];
+    vst1q_u16(red, r);
+    vst1q_u16(green, g);
+    vst1q_u16(blue, b);
+    for (u32 i = 0; i < 8; ++i) {
+        dest[i * 4 + 0] = static_cast<u8>((red[i] * 255 + 15) / 31);
+        dest[i * 4 + 1] = static_cast<u8>((green[i] * 255 + 31) / 63);
+        dest[i * 4 + 2] = static_cast<u8>((blue[i] * 255 + 15) / 31);
+        dest[i * 4 + 3] = 255;
+    }
+}
+#endif
 
 template <PixelFormat format>
 constexpr void DecodePixel4(u32 x, u32 y, const u8* source_tile, u8* dest_pixel) {
@@ -202,6 +240,40 @@ constexpr void MortonCopyTile(u32 stride, std::span<u8> tile_buffer, std::span<u
     constexpr u32 linear_bytes_per_pixel = converted ? 4 : GetFormatBytesPerPixel(format);
     constexpr bool is_compressed = format == PixelFormat::ETC1 || format == PixelFormat::ETC1A4;
     constexpr bool is_4bit = format == PixelFormat::I4 || format == PixelFormat::A4;
+
+#if defined(__aarch64__)
+    if constexpr (morton_to_linear && converted &&
+                   (format == PixelFormat::RGBA8 || format == PixelFormat::RGB565)) {
+        for (u32 y = 0; y < 8; ++y) {
+            if constexpr (format == PixelFormat::RGBA8) {
+                alignas(16) u8 source[32];
+                alignas(16) u8 dest[32];
+                for (u32 x = 0; x < 8; ++x) {
+                    const u32 morton = VideoCore::MortonInterleave(x, y);
+                    std::memcpy(source + x * 4,
+                                tile_buffer.data() + morton * 4, 4);
+                }
+                DecodeRGBA8Block_NEON(source, dest);
+                u8* linear = linear_buffer.data() +
+                             ((7 - y) * stride) * 4;
+                std::memcpy(linear, dest, 32);
+            } else {
+                alignas(16) u8 source[16];
+                alignas(16) u8 dest[32];
+                for (u32 x = 0; x < 8; ++x) {
+                    const u32 morton = VideoCore::MortonInterleave(x, y);
+                    std::memcpy(source + x * 2,
+                                tile_buffer.data() + morton * 2, 2);
+                }
+                DecodeRGB565Block_NEON(source, dest);
+                u8* linear = linear_buffer.data() +
+                             ((7 - y) * stride) * 4;
+                std::memcpy(linear, dest, 32);
+            }
+        }
+        return;
+    }
+#endif
 
     for (u32 y = 0; y < 8; y++) {
         for (u32 x = 0; x < 8; x++) {

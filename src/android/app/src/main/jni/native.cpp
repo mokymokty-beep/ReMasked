@@ -5,8 +5,15 @@
 // Refer to the license.txt file included.
 
 #include <algorithm>
+#include <atomic>
 #include <codecvt>
+#include <condition_variable>
+#include <cstring>
+#include <jni.h>
+#include <mutex>
+#include <span>
 #include <thread>
+#include <vector>
 #include <dlfcn.h>
 
 #include <android/api-level.h>
@@ -89,6 +96,39 @@ namespace {
 
 ANativeWindow* s_surface;
 ANativeWindow* s_secondary_surface;
+
+class PrimitiveArrayCriticalGuard {
+public:
+    PrimitiveArrayCriticalGuard(JNIEnv* env_, jbyteArray array_)
+        : env(env_), array(array_), pointer(reinterpret_cast<jbyte*>(
+                                             env->GetPrimitiveArrayCritical(array, nullptr))) {}
+    ~PrimitiveArrayCriticalGuard() {
+        Release();
+    }
+
+    void Release() {
+        if (pointer) {
+            env->ReleasePrimitiveArrayCritical(array, pointer, JNI_ABORT);
+            pointer = nullptr;
+        }
+    }
+
+    [[nodiscard]] jbyte* Get() const {
+        return pointer;
+    }
+
+    explicit operator bool() const {
+        return pointer != nullptr;
+    }
+
+    PrimitiveArrayCriticalGuard(const PrimitiveArrayCriticalGuard&) = delete;
+    PrimitiveArrayCriticalGuard& operator=(const PrimitiveArrayCriticalGuard&) = delete;
+
+private:
+    JNIEnv* env;
+    jbyteArray array;
+    jbyte* pointer;
+};
 
 enum class CompressionStatus : jint {
     Success = 0,
@@ -1440,9 +1480,16 @@ jobjectArray Java_org_citra_citra_1emu_NativeLibrary_getSavestateInfo(
     return array;
 }
 
-void Java_org_citra_citra_1emu_NativeLibrary_saveState([[maybe_unused]] JNIEnv* env,
-                                                       [[maybe_unused]] jobject obj, jint slot) {
-    Core::System::GetInstance().SendSignal(Core::System::Signal::Save, slot);
+jboolean Java_org_citra_citra_1emu_NativeLibrary_saveStateNative(
+    [[maybe_unused]] JNIEnv* env, [[maybe_unused]] jobject obj, jint slot) {
+    return Core::System::GetInstance().SendSignal(Core::System::Signal::Save, slot)
+               ? JNI_TRUE
+               : JNI_FALSE;
+}
+
+jint Java_org_citra_citra_1emu_NativeLibrary_getSaveStateStatus([[maybe_unused]] JNIEnv* env,
+                                                                [[maybe_unused]] jobject obj) {
+    return static_cast<jint>(Core::System::GetInstance().GetSaveStateStatus());
 }
 
 void Java_org_citra_citra_1emu_NativeLibrary_loadState([[maybe_unused]] JNIEnv* env,
@@ -1578,9 +1625,12 @@ JNIEXPORT jbyteArray JNICALL Java_org_citra_citra_1emu_NativeLibrary_dekuiDecode
     if(!input || width<8 || height<8 || width>4096 || height>4096 || width%8 || height%8 || format!=13)return nullptr;
     const std::size_t length=std::size_t(width)*height;
     if(std::size_t(env->GetArrayLength(input))!=length)return nullptr;
-    std::vector<u8> raw(length),linear(length*4);
-    env->GetByteArrayRegion(input,0,length,reinterpret_cast<jbyte*>(raw.data()));
+    std::vector<u8> linear(length*4);
+    PrimitiveArrayCriticalGuard pinned{env, input};
+    if (!pinned) return nullptr;
+    const std::span<u8> raw{reinterpret_cast<u8*>(pinned.Get()), length};
     VideoCore::UNSWIZZLE_TABLE[format](width,height,0,length,linear,raw);
+    pinned.Release();
     Common::FlipRGBA8Texture(linear,width,height);
     auto result=env->NewByteArray(linear.size());env->SetByteArrayRegion(result,0,linear.size(),reinterpret_cast<const jbyte*>(linear.data()));return result;
 }
@@ -1592,12 +1642,14 @@ JNIEXPORT jlongArray JNICALL Java_org_citra_citra_1emu_NativeLibrary_dekuiTextur
     const auto pixel_format=static_cast<VideoCore::PixelFormat>(format);
     const std::size_t length=std::size_t(width)*height*VideoCore::GetFormatBpp(pixel_format)/8;
     if(std::size_t(env->GetArrayLength(input))<length)return nullptr;
-    std::vector<u8> raw(length);
-    env->GetByteArrayRegion(input,0,length,reinterpret_cast<jbyte*>(raw.data()));
     std::vector<u8> linear(std::size_t(width)*height*VideoCore::GetFormatBytesPerPixel(pixel_format));
+    PrimitiveArrayCriticalGuard pinned{env, input};
+    if (!pinned) return nullptr;
+    const std::span<u8> raw{reinterpret_cast<u8*>(pinned.Get()), length};
     VideoCore::UNSWIZZLE_TABLE[format](width,height,0,length,linear,raw);
     const jlong hashes[]={static_cast<jlong>(Common::CityHash64(reinterpret_cast<const char*>(raw.data()),raw.size())),
                           static_cast<jlong>(Common::CityHash64(reinterpret_cast<const char*>(linear.data()),linear.size()))};
+    pinned.Release();
     auto result=env->NewLongArray(2);env->SetLongArrayRegion(result,0,2,hashes);return result;
 }
 

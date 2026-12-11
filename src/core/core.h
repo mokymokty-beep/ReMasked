@@ -362,10 +362,12 @@ public:
         NONE,
         LOADING,
         SAVING,
+        SAVED,
+        FAILED,
     };
 
-    SaveStateStatus GetSaveStateStatus() {
-        return save_state_status;
+    SaveStateStatus GetSaveStateStatus() const {
+        return save_state_status->load(std::memory_order_acquire);
     }
 
     void SaveState(u32 slot) const;
@@ -514,7 +516,8 @@ private:
 
     std::atomic_bool is_powered_on{};
 
-    SaveStateStatus save_state_status = SaveStateStatus::NONE;
+    std::shared_ptr<std::atomic<SaveStateStatus>> save_state_status{
+        std::make_shared<std::atomic<SaveStateStatus>>(SaveStateStatus::NONE)};
     SaveStateStatus save_state_request_status = SaveStateStatus::NONE;
     u32 save_state_slot = 0;
     std::chrono::steady_clock::time_point save_state_request_time{};

@@ -22,23 +22,26 @@ layout (set = 0, binding = 0) uniform sampler2D screen_textures[3];
 
 vec4 GetScreen(int screen_id) {
 #ifdef ARRAY_DYNAMIC_INDEX
-    return texture(screen_textures[screen_id], frag_tex_coord);
+    return textureLod(screen_textures[screen_id], frag_tex_coord, 0.0);
 #else
     switch (screen_id) {
     case 0:
-        return texture(screen_textures[0], frag_tex_coord);
+        return textureLod(screen_textures[0], frag_tex_coord, 0.0);
     case 1:
-        return texture(screen_textures[1], frag_tex_coord);
+        return textureLod(screen_textures[1], frag_tex_coord, 0.0);
     case 2:
-        return texture(screen_textures[2], frag_tex_coord);
+    default:
+        return textureLod(screen_textures[2], frag_tex_coord, 0.0);
     }
 #endif
 }
 
 void main() {
+    // Interlaced rows select between eyes; sample LOD 0 to avoid unintended filtering.
     float screen_row = o_resolution.x * frag_tex_coord.x;
-    if (int(screen_row) % 2 == reverse_interlaced)
+    if (int(screen_row) % 2 == reverse_interlaced) {
         color = GetScreen(screen_id_l);
-    else
+    } else {
         color = GetScreen(screen_id_r);
+    }
 }

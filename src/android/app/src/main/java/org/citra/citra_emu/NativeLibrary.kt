@@ -668,10 +668,32 @@ object NativeLibrary {
 
     const val SAVESTATE_SLOT_COUNT = 11
     const val QUICKSAVE_SLOT = 0
+    const val SAVESTATE_STATUS_SAVING = 2
+    const val SAVESTATE_STATUS_SAVED = 3
+    const val SAVESTATE_STATUS_FAILED = 4
+
+    @Volatile
+    private var saveStateStatusPending = false
 
     external fun getSavestateInfo(): Array<SaveStateInfo>?
 
-    external fun saveState(slot: Int)
+    private external fun saveStateNative(slot: Int): Boolean
+
+    external fun getSaveStateStatus(): Int
+
+    fun saveState(slot: Int): Boolean {
+        val accepted = saveStateNative(slot)
+        if (accepted) {
+            saveStateStatusPending = true
+        }
+        return accepted
+    }
+
+    fun hasPendingSaveStateStatus(): Boolean = saveStateStatusPending
+
+    fun clearPendingSaveStateStatus() {
+        saveStateStatusPending = false
+    }
 
     fun loadStateIfAvailable(slot: Int): Boolean {
         var available = false

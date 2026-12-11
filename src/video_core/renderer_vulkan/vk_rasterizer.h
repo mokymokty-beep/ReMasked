@@ -137,6 +137,11 @@ private:
     // CPU replay uploads into the stream buffer before deferred commands are
     // recorded; those commands never retain pointers into this scratch storage.
     std::vector<HardwareVertex> midpoint_cpu_vertices;
+    // Keep bounded CPU-interpolation conversion buffers alive across draws to
+    // avoid allocator churn in the renderer hot path.
+    std::vector<MM3D::BurstParticleInterpolation::Vertex> burst_particle_inputs;
+    std::vector<MM3D::ForestParticleInterpolation::Vertex> forest_particle_inputs;
+    std::vector<MM3D::LeafParticleInterpolation::Vertex> leaf_particle_inputs;
     MM3D::LinkInterpolation::History link_history;
     MM3D::SongEffectInterpolation::History song_history;
     std::optional<MM3D::SongEffectInterpolation::Values> song_overrides;

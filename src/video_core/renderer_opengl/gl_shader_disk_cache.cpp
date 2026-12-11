@@ -375,7 +375,6 @@ void ShaderDiskCache::SaveRaw(const ShaderDiskCacheRaw& entry) {
         return;
     }
     transferable.insert({id, entry});
-    transferable_file.Flush();
 }
 
 void ShaderDiskCache::SaveDecompiled(u64 unique_identifier, const std::string& code,

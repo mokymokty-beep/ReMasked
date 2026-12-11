@@ -107,6 +107,10 @@ void LogSettings() {
     log_setting("Renderer_SkipDuplicateFrames", values.use_skip_duplicate_frames.GetValue());
     log_setting("Renderer_PostProcessingShader", values.pp_shader_name.GetValue());
     log_setting("Renderer_FilterMode", values.filter_mode.GetValue());
+    log_setting("Renderer_ShaderUniformSlot0", values.shader_uniform_slot_0.GetValue());
+    log_setting("Renderer_ShaderUniformSlot1", values.shader_uniform_slot_1.GetValue());
+    log_setting("Renderer_ShaderUniformSlot2", values.shader_uniform_slot_2.GetValue());
+    log_setting("Renderer_ShaderUniformSlot3", values.shader_uniform_slot_3.GetValue());
     log_setting("Renderer_TextureFilter", GetTextureFilterName(values.texture_filter.GetValue()));
     log_setting("Renderer_TextureSampling",
                 GetTextureSamplingName(values.texture_sampling.GetValue()));
@@ -123,6 +127,15 @@ void LogSettings() {
         log_setting("Renderer_AnaglyphShader", values.anaglyph_shader_name.GetValue());
     }
     log_setting("Layout_LayoutOption", values.layout_option.GetValue());
+    log_setting("Layout_CustomLayoutEnabled", values.custom_layout_enabled.GetValue());
+    log_setting("Layout_CustomTopX", values.custom_top_x.GetValue());
+    log_setting("Layout_CustomTopY", values.custom_top_y.GetValue());
+    log_setting("Layout_CustomTopWidth", values.custom_top_width.GetValue());
+    log_setting("Layout_CustomTopHeight", values.custom_top_height.GetValue());
+    log_setting("Layout_CustomBottomX", values.custom_bottom_x.GetValue());
+    log_setting("Layout_CustomBottomY", values.custom_bottom_y.GetValue());
+    log_setting("Layout_CustomBottomWidth", values.custom_bottom_width.GetValue());
+    log_setting("Layout_CustomBottomHeight", values.custom_bottom_height.GetValue());
     log_setting("Layout_PortraitLayoutOption", values.portrait_layout_option.GetValue());
     log_setting("Layout_SecondaryDisplayLayout", values.secondary_display_layout.GetValue());
     log_setting("Layout_SwapScreen", values.swap_screen.GetValue());
@@ -225,6 +238,15 @@ void RestoreGlobalState(bool is_powered_on) {
     values.delay_game_render_thread_us.SetGlobal(true);
     values.simulate_3ds_gpu_timings.SetGlobal(true);
     values.layout_option.SetGlobal(true);
+    values.custom_layout_enabled.SetGlobal(true);
+    values.custom_top_x.SetGlobal(true);
+    values.custom_top_y.SetGlobal(true);
+    values.custom_top_width.SetGlobal(true);
+    values.custom_top_height.SetGlobal(true);
+    values.custom_bottom_x.SetGlobal(true);
+    values.custom_bottom_y.SetGlobal(true);
+    values.custom_bottom_width.SetGlobal(true);
+    values.custom_bottom_height.SetGlobal(true);
     values.portrait_layout_option.SetGlobal(true);
     values.secondary_display_layout.SetGlobal(true);
     values.layouts_to_cycle.SetGlobal(true);
@@ -241,6 +263,10 @@ void RestoreGlobalState(bool is_powered_on) {
     values.factor_3d.SetGlobal(true);
     values.filter_mode.SetGlobal(true);
     values.pp_shader_name.SetGlobal(true);
+    values.shader_uniform_slot_0.SetGlobal(true);
+    values.shader_uniform_slot_1.SetGlobal(true);
+    values.shader_uniform_slot_2.SetGlobal(true);
+    values.shader_uniform_slot_3.SetGlobal(true);
     values.anaglyph_shader_name.SetGlobal(true);
     values.dump_textures.SetGlobal(true);
     values.custom_textures.SetGlobal(true);

@@ -155,7 +155,9 @@ private:
 template <typename KeyConfigType, auto CodeGenerator, GLenum ShaderType>
 class ShaderCache {
 public:
-    explicit ShaderCache(bool separable_) : separable{separable_} {}
+    explicit ShaderCache(bool separable_) : separable{separable_} {
+        shaders.reserve(4096);
+    }
     ~ShaderCache() = default;
 
     template <typename... Args>
@@ -197,7 +199,10 @@ template <typename KeyConfigType, typename ExtraConfigType,
           GLenum ShaderType>
 class ShaderDoubleCache {
 public:
-    explicit ShaderDoubleCache(bool _separable) : separable{_separable} {}
+    explicit ShaderDoubleCache(bool _separable) : separable{_separable} {
+        shader_map.reserve(4096);
+        shader_cache.reserve(4096);
+    }
     std::tuple<u64, GLuint, std::optional<std::string>> Get(const KeyConfigType& key,
                                                             const ExtraConfigType& extra,
                                                             const Pica::ShaderSetup& setup) {
@@ -318,6 +323,7 @@ public:
     bool separable;
     Pica::Shader::Profile profile{};
     ShaderTuple current;
+    ShaderTuple applied;
 
     ProgrammableVertexShaders programmable_vertex_shaders;
     TrivialVertexShader trivial_vertex_shader;
@@ -430,9 +436,16 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
                 GL_VERTEX_SHADER_BIT | GL_GEOMETRY_SHADER_BIT | GL_FRAGMENT_SHADER_BIT, 0);
         }
 
-        glUseProgramStages(impl->pipeline.handle, GL_VERTEX_SHADER_BIT, impl->current.vs);
-        glUseProgramStages(impl->pipeline.handle, GL_GEOMETRY_SHADER_BIT, impl->current.gs);
-        glUseProgramStages(impl->pipeline.handle, GL_FRAGMENT_SHADER_BIT, impl->current.fs);
+        if (impl->applied.vs != impl->current.vs) {
+            glUseProgramStages(impl->pipeline.handle, GL_VERTEX_SHADER_BIT, impl->current.vs);
+        }
+        if (impl->applied.gs != impl->current.gs) {
+            glUseProgramStages(impl->pipeline.handle, GL_GEOMETRY_SHADER_BIT, impl->current.gs);
+        }
+        if (impl->applied.fs != impl->current.fs) {
+            glUseProgramStages(impl->pipeline.handle, GL_FRAGMENT_SHADER_BIT, impl->current.fs);
+        }
+        impl->applied = impl->current;
         state.draw.shader_program = 0;
         state.draw.program_pipeline = impl->pipeline.handle;
     } else {

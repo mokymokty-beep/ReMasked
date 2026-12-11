@@ -534,7 +534,7 @@ struct Values {
     Setting<bool> dump_command_buffers{false, Keys::dump_command_buffers};
     SwitchableSetting<bool> spirv_shader_gen{true, Keys::spirv_shader_gen};
     SwitchableSetting<bool> disable_spirv_optimizer{true, Keys::disable_spirv_optimizer};
-    SwitchableSetting<bool> async_shader_compilation{false, Keys::async_shader_compilation};
+    SwitchableSetting<bool> async_shader_compilation{true, Keys::async_shader_compilation};
     SwitchableSetting<bool> async_presentation{true, Keys::async_presentation};
     SwitchableSetting<bool> use_hw_shader{true, Keys::use_hw_shader};
     SwitchableSetting<bool> use_disk_shader_cache{true, Keys::use_disk_shader_cache};
@@ -560,6 +560,7 @@ struct Values {
     SwitchableSetting<bool> simulate_3ds_gpu_timings{false, Keys::simulate_3ds_gpu_timings};
 
     SwitchableSetting<LayoutOption> layout_option{LayoutOption::Default, Keys::layout_option};
+    SwitchableSetting<bool> custom_layout_enabled{false, Keys::custom_layout_enabled};
     SwitchableSetting<bool> swap_screen{false, Keys::swap_screen};
     SwitchableSetting<bool> upright_screen{false, Keys::upright_screen};
     SwitchableSetting<SecondaryDisplayLayout> secondary_display_layout{
@@ -577,14 +578,14 @@ struct Values {
     SwitchableSetting<int> screen_gap{0, Keys::screen_gap};
     SwitchableSetting<SmallScreenPosition> small_screen_position{SmallScreenPosition::BottomRight,
                                                                  Keys::small_screen_position};
-    Setting<u16> custom_top_x{0, Keys::custom_top_x};
-    Setting<u16> custom_top_y{0, Keys::custom_top_y};
-    Setting<u16> custom_top_width{800, Keys::custom_top_width};
-    Setting<u16> custom_top_height{480, Keys::custom_top_height};
-    Setting<u16> custom_bottom_x{80, Keys::custom_bottom_x};
-    Setting<u16> custom_bottom_y{500, Keys::custom_bottom_y};
-    Setting<u16> custom_bottom_width{640, Keys::custom_bottom_width};
-    Setting<u16> custom_bottom_height{480, Keys::custom_bottom_height};
+    SwitchableSetting<int> custom_top_x{0, Keys::custom_top_x};
+    SwitchableSetting<int> custom_top_y{0, Keys::custom_top_y};
+    SwitchableSetting<int> custom_top_width{800, Keys::custom_top_width};
+    SwitchableSetting<int> custom_top_height{480, Keys::custom_top_height};
+    SwitchableSetting<int> custom_bottom_x{80, Keys::custom_bottom_x};
+    SwitchableSetting<int> custom_bottom_y{500, Keys::custom_bottom_y};
+    SwitchableSetting<int> custom_bottom_width{640, Keys::custom_bottom_width};
+    SwitchableSetting<int> custom_bottom_height{480, Keys::custom_bottom_height};
     Setting<u16> custom_second_layer_opacity{100, Keys::custom_second_layer_opacity};
     SwitchableSetting<AspectRatio> aspect_ratio{AspectRatio::Default, Keys::aspect_ratio};
     SwitchableSetting<bool> screen_top_stretch{false, Keys::screen_top_stretch};
@@ -624,6 +625,10 @@ struct Values {
 
     SwitchableSetting<bool> filter_mode{true, Keys::filter_mode};
     SwitchableSetting<std::string> pp_shader_name{"None (builtin)", Keys::pp_shader_name};
+    SwitchableSetting<float> shader_uniform_slot_0{1.0f, Keys::shader_uniform_slot_0};
+    SwitchableSetting<float> shader_uniform_slot_1{1.1f, Keys::shader_uniform_slot_1};
+    SwitchableSetting<float> shader_uniform_slot_2{0.2f, Keys::shader_uniform_slot_2};
+    SwitchableSetting<float> shader_uniform_slot_3{0.3f, Keys::shader_uniform_slot_3};
     SwitchableSetting<std::string> anaglyph_shader_name{"Dubois (builtin)",
                                                         Keys::anaglyph_shader_name};
 

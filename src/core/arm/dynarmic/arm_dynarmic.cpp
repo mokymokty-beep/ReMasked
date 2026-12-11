@@ -87,6 +87,7 @@
 #endif
 #include <csignal>
 #include <cstring>
+#include <csignal>
 #include <dynarmic/interface/A32/a32.h>
 #include <dynarmic/interface/optimization_flags.h>
 #include "common/assert.h"
@@ -1881,6 +1882,21 @@ void ARM_Dynarmic::ServeBreak([[maybe_unused]] int signal) {
 std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
     Dynarmic::A32::UserConfig config;
     config.callbacks = cb.get();
+    // ARM64 Dynarmic supports at most 128 MiB of JIT code cache. The backend
+    // clears the cache when this reservation fills, preventing unbounded growth.
+    constexpr std::size_t kJitCodeCacheSize = 128 * 1024 * 1024;
+    config.code_cache_size = kJitCodeCacheSize;
+    config.optimizations |= Dynarmic::OptimizationFlag::FastDispatch;
+    config.optimizations |= Dynarmic::OptimizationFlag::BlockLinking;
+    config.optimizations |= Dynarmic::OptimizationFlag::ReturnStackBuffer;
+    config.recompile_on_fastmem_failure = true;
+    config.fastmem_exclusive_access = false;
+    if (const auto fastmem_pointer = memory.GetFastmemPointer()) {
+        config.fastmem_pointer = *fastmem_pointer;
+    } else {
+        LOG_CRITICAL(Core_ARM11,
+                     "4 GiB fastmem reservation unavailable; Dynarmic will use page-table fallback");
+    }
     if (current_page_table
 #ifdef ENABLE_MM3D_PRESENTATION
         && !camera_tracing
@@ -1888,9 +1904,6 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
     ) {
         config.page_table = &current_page_table->GetPointerArray();
     }
-#ifdef ENABLE_MM3D_PRESENTATION
-    if(camera_tracing) config.code_cache_size = 16 * 1024 * 1024;
-#endif
     config.coprocessors[15] = std::make_shared<DynarmicCP15>(cp15_state);
     config.define_unpredictable_behaviour = true;
 

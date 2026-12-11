@@ -41,13 +41,21 @@ object DirectoryInitialization {
         if (directoryState != DirectoryInitializationState.CITRA_DIRECTORIES_INITIALIZED) {
             directoryState = if (hasWriteAccess(context)) {
                 if (setCitraUserDirectory()) {
-                    CitraApplication.documentsTree.setRoot(Uri.parse(userPath))
-                    // Presentation defaults are installed through the SAF tree and never overwrite user edits.
-                    if (!DekuiAndroidSetup.installDefaults(context, Uri.parse(userPath))) {
+                    try {
+                        CitraApplication.documentsTree.setRoot(Uri.parse(userPath))
+                        // Presentation defaults are installed through the SAF tree and never overwrite user edits.
+                        if (!DekuiAndroidSetup.installDefaults(context, Uri.parse(userPath))) {
+                            isCitraDirectoryInitializationRunning.set(false)
+                            directoryState = DirectoryInitializationState.CANT_FIND_EXTERNAL_STORAGE
+                            return directoryState
+                        }
+                    } catch (e: Exception) {
+                        Log.error("[DirectoryInitialization] Failed to initialize user directory: ${e.message}")
                         isCitraDirectoryInitializationRunning.set(false)
                         directoryState = DirectoryInitializationState.CANT_FIND_EXTERNAL_STORAGE
                         return directoryState
                     }
+                    
                     NativeLibrary.createLogFile()
                     NativeLibrary.logUserDirectory(userPath.toString())
                     NativeLibrary.createConfigFile()
@@ -66,7 +74,8 @@ object DirectoryInitialization {
 
     private fun deleteDirectoryRecursively(file: File) {
         if (file.isDirectory) {
-            for (child in file.listFiles()!!) {
+            val files = file.listFiles() ?: return
+            for (child in files) {
                 deleteDirectoryRecursively(child)
             }
         }
@@ -95,7 +104,7 @@ object DirectoryInitialization {
 
     fun setCitraUserDirectory(): Boolean {
         val dataPath = PermissionsHandler.citraDirectory
-        if (dataPath.toString().isNotEmpty()) {
+        if (dataPath != null && dataPath.toString().isNotEmpty() && dataPath.toString() != "null") {
             userPath = dataPath.toString()
             android.util.Log.d("[Azahar Frontend]", "[DirectoryInitialization] User Dir: $userPath")
             return true
@@ -127,7 +136,8 @@ object DirectoryInitialization {
         Log.debug("[DirectoryInitialization] Copying Folder $assetFolder to $outputFolder")
         try {
             var createdFolder = false
-            for (file in context.assets.list(assetFolder)!!) {
+            val assetsList = context.assets.list(assetFolder) ?: return
+            for (file in assetsList) {
                 if (!createdFolder) {
                     outputFolder.mkdir()
                     createdFolder = true

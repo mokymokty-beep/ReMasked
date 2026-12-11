@@ -2,6 +2,7 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <algorithm>
 #include <cmath>
 
 #include "common/assert.h"
@@ -337,40 +338,67 @@ FramebufferLayout CustomFrameLayout(u32 width, u32 height, bool is_swapped, bool
     ASSERT(width > 0);
     ASSERT(height > 0);
     const bool upright = Settings::values.upright_screen.GetValue();
+    const u32 canvas_width = width;
+    const u32 canvas_height = height;
     if (upright) {
         std::swap(width, height);
     }
-    FramebufferLayout res{
-        width, height, true, true, {}, {}, !Settings::values.upright_screen, is_portrait_mode};
+    FramebufferLayout res{width, height, true, true, {}, {},
+                          !Settings::values.upright_screen, is_portrait_mode};
     float opacity_value = Settings::values.custom_second_layer_opacity.GetValue() / 100.0f;
 
     if (!is_portrait_mode && opacity_value < 1) {
         is_swapped ? res.top_opacity = opacity_value : res.bottom_opacity = opacity_value;
     }
 
-    const u16 top_x = is_portrait_mode ? Settings::values.custom_portrait_top_x.GetValue()
+    const int top_x = is_portrait_mode ? Settings::values.custom_portrait_top_x.GetValue()
                                        : Settings::values.custom_top_x.GetValue();
-    const u16 top_width = is_portrait_mode ? Settings::values.custom_portrait_top_width.GetValue()
+    const int top_width = is_portrait_mode ? Settings::values.custom_portrait_top_width.GetValue()
                                            : Settings::values.custom_top_width.GetValue();
-    const u16 top_y = is_portrait_mode ? Settings::values.custom_portrait_top_y.GetValue()
+    const int top_y = is_portrait_mode ? Settings::values.custom_portrait_top_y.GetValue()
                                        : Settings::values.custom_top_y.GetValue();
-    const u16 top_height = is_portrait_mode ? Settings::values.custom_portrait_top_height.GetValue()
+    const int top_height = is_portrait_mode ? Settings::values.custom_portrait_top_height.GetValue()
                                             : Settings::values.custom_top_height.GetValue();
-    const u16 bottom_x = is_portrait_mode ? Settings::values.custom_portrait_bottom_x.GetValue()
+    const int bottom_x = is_portrait_mode ? Settings::values.custom_portrait_bottom_x.GetValue()
                                           : Settings::values.custom_bottom_x.GetValue();
-    const u16 bottom_width = is_portrait_mode
+    const int bottom_width = is_portrait_mode
                                  ? Settings::values.custom_portrait_bottom_width.GetValue()
                                  : Settings::values.custom_bottom_width.GetValue();
-    const u16 bottom_y = is_portrait_mode ? Settings::values.custom_portrait_bottom_y.GetValue()
+    const int bottom_y = is_portrait_mode ? Settings::values.custom_portrait_bottom_y.GetValue()
                                           : Settings::values.custom_bottom_y.GetValue();
-    const u16 bottom_height = is_portrait_mode
+    const int bottom_height = is_portrait_mode
                                   ? Settings::values.custom_portrait_bottom_height.GetValue()
                                   : Settings::values.custom_bottom_height.GetValue();
 
-    Common::Rectangle<u32> top_screen{top_x, top_y, (u32)(top_x + top_width),
-                                      (u32)(top_y + top_height)};
-    Common::Rectangle<u32> bot_screen{bottom_x, bottom_y, (u32)(bottom_x + bottom_width),
-                                      (u32)(bottom_y + bottom_height)};
+    const auto make_screen_rect = [canvas_width, canvas_height](int x, int y, int rect_width,
+                                                                int rect_height,
+                                                                u32 fallback_width,
+                                                                u32 fallback_height) {
+        if (rect_width <= 0 || rect_height <= 0) {
+            rect_width = static_cast<int>(fallback_width);
+            rect_height = static_cast<int>(fallback_height);
+        }
+
+        const u32 clamped_x =
+            static_cast<u32>(std::clamp(x, 0, static_cast<int>(canvas_width - 1)));
+        const u32 clamped_y =
+            static_cast<u32>(std::clamp(y, 0, static_cast<int>(canvas_height - 1)));
+        const u32 clamped_width = static_cast<u32>(
+            std::clamp(rect_width, 1,
+                       static_cast<int>(canvas_width) - static_cast<int>(clamped_x)));
+        const u32 clamped_height = static_cast<u32>(
+            std::clamp(rect_height, 1,
+                       static_cast<int>(canvas_height) - static_cast<int>(clamped_y)));
+        return Common::Rectangle<u32>{clamped_x, clamped_y, clamped_x + clamped_width,
+                                      clamped_y + clamped_height};
+    };
+
+    const Common::Rectangle<u32> top_screen =
+        make_screen_rect(top_x, top_y, top_width, top_height, Core::kScreenTopWidth,
+                         Core::kScreenTopHeight);
+    const Common::Rectangle<u32> bot_screen =
+        make_screen_rect(bottom_x, bottom_y, bottom_width, bottom_height,
+                         Core::kScreenBottomWidth, Core::kScreenBottomHeight);
 
     if (is_swapped) {
         res.top_screen = bot_screen;

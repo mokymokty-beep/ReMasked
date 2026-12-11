@@ -982,7 +982,22 @@ class SettingsFragmentPresenter(private val fragmentView: SettingsFragmentView) 
                     R.string.async_shaders,
                     R.string.async_shaders_description,
                     BooleanSetting.ASYNC_SHADERS.key,
-                    BooleanSetting.ASYNC_SHADERS.defaultValue
+                    BooleanSetting.ASYNC_SHADERS.defaultValue,
+                    isEnabled = false
+                )
+            )
+            add(
+                RunnableSetting(
+                    R.string.post_processing_shader_editor,
+                    0,
+                    true,
+                    0,
+                    {
+                        PostProcessingShaderEditor().show(
+                            settingsActivity.supportFragmentManager,
+                            PostProcessingShaderEditor.TAG
+                        )
+                    }
                 )
             )
             add(

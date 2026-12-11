@@ -5,6 +5,7 @@
 #pragma once
 
 #include <tuple>
+#include <glad/glad.h>
 #include "video_core/renderer_opengl/gl_resource_manager.h"
 
 namespace OpenGL {
@@ -13,7 +14,7 @@ class Driver;
 
 class OGLStreamBuffer : private NonCopyable {
 public:
-    explicit OGLStreamBuffer(Driver& driver, GLenum target, GLsizeiptr size,
+    explicit OGLStreamBuffer(const Driver& driver, GLenum target, GLsizeiptr size,
                              bool prefer_coherent = false);
     ~OGLStreamBuffer();
 
@@ -31,6 +32,8 @@ public:
     std::tuple<u8*, GLintptr, bool> Map(GLsizeiptr size, GLintptr alignment = 0);
 
     void Unmap(GLsizeiptr size);
+    void FenceUpload();
+    void WaitForUpload();
 
 private:
     OGLBuffer gl_buffer;
@@ -44,6 +47,7 @@ private:
     GLintptr mapped_offset = 0;
     GLsizeiptr mapped_size = 0;
     u8* mapped_ptr = nullptr;
+    GLsync buffer_sync = 0;
 };
 
 } // namespace OpenGL

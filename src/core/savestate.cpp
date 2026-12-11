@@ -2,8 +2,13 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <array>
 #include <chrono>
+#include <cstring>
+#include <span>
 #include <sstream>
+#include <thread>
+#include <vector>
 #include <cryptopp/hex.h>
 #include <fmt/ranges.h>
 #include "common/archives.h"
@@ -153,44 +158,70 @@ void System::SaveState(u32 slot) const {
     }
 
     std::ostringstream sstream{std::ios_base::binary};
-    // Serialize
     oarchive oa{sstream};
     oa&* this;
 
-    const std::string& str{sstream.str()};
-    const auto data = std::span<const u8>{reinterpret_cast<const u8*>(str.data()), str.size()};
-    auto buffer = Common::Compression::CompressDataZSTDDefault(data);
-
+    std::string serialized_state = sstream.str();
+    const u64 program_id = title_id;
     const u64 movie_id = movie.GetCurrentMovieID();
-    const auto path = GetSaveStatePath(title_id, movie_id, slot);
-    if (!FileUtil::CreateFullPath(path)) {
-        throw std::runtime_error("Could not create path " + path);
-    }
+    const auto path = GetSaveStatePath(program_id, movie_id, slot);
+    const auto temp_path = path + ".tmp";
+    auto status = save_state_status;
 
-    FileUtil::IOFile file(path, "wb");
-    if (!file) {
-        throw std::runtime_error("Could not open file " + path);
-    }
+    std::thread([path, temp_path, program_id, serialized_state = std::move(serialized_state),
+                 status = std::move(status)]() mutable {
+        try {
+            const auto data = std::span<const u8>{
+                reinterpret_cast<const u8*>(serialized_state.data()), serialized_state.size()};
+            const auto buffer = Common::Compression::CompressDataZSTDDefault(data);
 
-    CSTHeader header{};
-    header.filetype = header_magic_bytes;
-    header.program_id = title_id;
-    std::string rev_bytes;
-    CryptoPP::StringSource ss(Common::g_scm_rev, true,
-                              new CryptoPP::HexDecoder(new CryptoPP::StringSink(rev_bytes)));
-    std::memcpy(header.revision.data(), rev_bytes.data(), sizeof(header.revision));
-    header.time = std::chrono::duration_cast<std::chrono::seconds>(
-                      std::chrono::system_clock::now().time_since_epoch())
-                      .count();
-    const std::string build_fullname = Common::g_build_fullname;
-    std::memset(header.build_name.data(), 0, sizeof(header.build_name));
-    std::memcpy(header.build_name.data(), build_fullname.c_str(),
-                std::min(build_fullname.length(), sizeof(header.build_name) - 1));
+            if (!FileUtil::CreateFullPath(path)) {
+                throw std::runtime_error("Could not create path " + path);
+            }
 
-    if (file.WriteBytes(&header, sizeof(header)) != sizeof(header) ||
-        file.WriteBytes(buffer.data(), buffer.size()) != buffer.size()) {
-        throw std::runtime_error("Could not write to file " + path);
-    }
+            CSTHeader header{};
+            header.filetype = header_magic_bytes;
+            header.program_id = program_id;
+            std::string rev_bytes;
+            CryptoPP::StringSource ss(
+                Common::g_scm_rev, true,
+                new CryptoPP::HexDecoder(new CryptoPP::StringSink(rev_bytes)));
+            std::memcpy(header.revision.data(), rev_bytes.data(), sizeof(header.revision));
+            header.time = std::chrono::duration_cast<std::chrono::seconds>(
+                              std::chrono::system_clock::now().time_since_epoch())
+                              .count();
+            const std::string build_fullname = Common::g_build_fullname;
+            std::memcpy(header.build_name.data(), build_fullname.c_str(),
+                        std::min(build_fullname.length(), sizeof(header.build_name) - 1));
+            const std::string build_version = Common::g_build_version;
+            std::memcpy(header.build_version.data(), build_version.c_str(),
+                        std::min(build_version.length(), sizeof(header.build_version) - 1));
+
+            {
+                FileUtil::IOFile file(temp_path, "wb");
+                if (!file) {
+                    throw std::runtime_error("Could not open file " + temp_path);
+                }
+                if (file.WriteBytes(&header, sizeof(header)) != sizeof(header) ||
+                    file.WriteBytes(buffer.data(), buffer.size()) != buffer.size()) {
+                    throw std::runtime_error("Could not write to file " + temp_path);
+                }
+            }
+
+            if (!FileUtil::Rename(temp_path, path)) {
+                throw std::runtime_error("Could not replace file " + path);
+            }
+            status->store(SaveStateStatus::SAVED, std::memory_order_release);
+        } catch (const std::exception& e) {
+            FileUtil::Delete(temp_path);
+            LOG_ERROR(Core, "Error saving: {}", e.what());
+            status->store(SaveStateStatus::FAILED, std::memory_order_release);
+        } catch (...) {
+            FileUtil::Delete(temp_path);
+            LOG_ERROR(Core, "Unknown error saving savestate");
+            status->store(SaveStateStatus::FAILED, std::memory_order_release);
+        }
+    }).detach();
 }
 
 void System::LoadState(u32 slot) {

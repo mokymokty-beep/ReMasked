@@ -592,6 +592,17 @@ endif()
 enable_testing()
 add_subdirectory(externals)
 
+# libyuv is required by the Android JNI target.  Add it directly so the
+# Android CMake target graph always defines the `yuv` library before src
+# is configured.
+if (ANDROID)
+    add_subdirectory(externals/libyuv EXCLUDE_FROM_ALL)
+    if (TARGET yuv)
+        target_include_directories(yuv INTERFACE
+            "${CMAKE_SOURCE_DIR}/externals/libyuv/include")
+    endif()
+endif()
+
 # Boost (bundled)
 if (NOT USE_SYSTEM_BOOST)
     add_definitions( -DBOOST_ALL_NO_LIB )

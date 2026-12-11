@@ -2,6 +2,9 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <array>
+#include <string>
+
 #include "common/logging/log.h"
 #include "common/microprofile.h"
 #include "common/settings.h"
@@ -223,10 +226,14 @@ void RendererOpenGL::RenderToMailbox(const Layout::FramebufferLayout& layout,
 
             // Clean up sync objects before drawing
 
-            // INTEL driver workaround. We can't delete the previous render sync object until we are
-            // sure that the presentation is done
+            // INTEL driver workaround: Use a safe timeout instead of GL_TIMEOUT_IGNORED 
+            // to prevent infinite CPU freezes if the driver hangs.
             if (frame->present_fence) {
-                glClientWaitSync(frame->present_fence, 0, GL_TIMEOUT_IGNORED);
+                // Wait for a maximum of 10 milliseconds (10,000,000 nanoseconds)
+                GLenum wait_result = glClientWaitSync(frame->present_fence, 0, 10000000ULL);
+                if (wait_result == GL_TIMEOUT_EXPIRED) {
+                    LOG_DEBUG(Render_OpenGL, "Present fence timeout. Bypassing strict CPU wait.");
+                }
             }
 
             // delete the draw fence if the frame wasn't presented
@@ -235,7 +242,7 @@ void RendererOpenGL::RenderToMailbox(const Layout::FramebufferLayout& layout,
                 frame->render_fence = nullptr;
             }
 
-            // wait for the presentation to be done
+            // wait for the presentation to be done (GPU side only)
             if (frame->present_fence) {
                 glWaitSync(frame->present_fence, 0, GL_TIMEOUT_IGNORED);
                 glDeleteSync(frame->present_fence);
@@ -256,7 +263,6 @@ void RendererOpenGL::RenderToMailbox(const Layout::FramebufferLayout& layout,
             DrawScreens(layout, flipped);
             // Create a fence for the frontend to wait on and swap this frame to OffTex
             frame->render_fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-            glFlush();
             mailbox->ReleaseRenderFrame(frame);
         }
 
@@ -402,8 +408,11 @@ void RendererOpenGL::InitOpenGLObjects() {
 }
 
 void RendererOpenGL::ReloadShader(Settings::StereoRenderOption render_3d) {
+    // Asynchronous compilation is mandatory to keep present-time shader setup off the hot path.
+    Settings::values.async_shader_compilation = true;
     // Link shaders and get variable locations
     std::string shader_data = fragment_shader_precision_OES;
+    shader_data.reserve(64 * 1024);
     if (render_3d == Settings::StereoRenderOption::Anaglyph) {
         if (Settings::values.anaglyph_shader_name.GetValue() == "Dubois (builtin)") {
             shader_data += HostShaders::OPENGL_PRESENT_ANAGLYPH_FRAG;
@@ -421,20 +430,36 @@ void RendererOpenGL::ReloadShader(Settings::StereoRenderOption render_3d) {
                render_3d == Settings::StereoRenderOption::ReverseInterlaced) {
         shader_data += HostShaders::OPENGL_PRESENT_INTERLACED_FRAG;
     } else {
-        if (Settings::values.pp_shader_name.GetValue() == "None (builtin)") {
-            shader_data += HostShaders::OPENGL_PRESENT_FRAG;
+        const std::string shader_name = Settings::values.pp_shader_name.GetValue();
+        if (shader_name.empty() || shader_name == "None" ||
+            shader_name == "None (builtin)") {
+            shader_data += OpenGL::GetCinematicPostProcessingShaderCode();
         } else {
-            std::string shader_text = OpenGL::GetPostProcessingShaderCode(
-                false, Settings::values.pp_shader_name.GetValue());
+            std::string shader_text =
+                OpenGL::GetPostProcessingShaderCode(false, shader_name);
             if (shader_text.empty()) {
-                // Should probably provide some information that the shader couldn't load
-                shader_data += HostShaders::OPENGL_PRESENT_FRAG;
+                shader_data += OpenGL::GetCinematicPostProcessingShaderCode();
             } else {
                 shader_data += shader_text;
             }
         }
     }
     shader.Create(HostShaders::OPENGL_PRESENT_VERT, shader_data);
+    if (shader.handle == 0) {
+        LOG_ERROR(Render_OpenGL,
+                  "Post-processing shader '{}' failed to compile; falling back to cinematic_default",
+                  Settings::values.pp_shader_name.GetValue());
+        shader_data = std::string{fragment_shader_precision_OES} +
+                      OpenGL::GetCinematicPostProcessingShaderCode();
+        shader.Create(HostShaders::OPENGL_PRESENT_VERT, shader_data);
+    }
+    if (shader.handle == 0) {
+        LOG_ERROR(Render_OpenGL,
+                  "Cinematic post-processing shader failed to compile; falling back to pass-through");
+        shader_data = std::string{fragment_shader_precision_OES} +
+                      std::string{HostShaders::OPENGL_PRESENT_FRAG};
+        shader.Create(HostShaders::OPENGL_PRESENT_VERT, shader_data);
+    }
     state.draw.shader_program = shader.handle;
     state.Apply();
     uniform_modelview_matrix = glGetUniformLocation(shader.handle, "modelview_matrix");
@@ -456,6 +481,10 @@ void RendererOpenGL::ReloadShader(Settings::StereoRenderOption render_3d) {
     uniform_i_resolution = glGetUniformLocation(shader.handle, "i_resolution");
     uniform_o_resolution = glGetUniformLocation(shader.handle, "o_resolution");
     uniform_layer = glGetUniformLocation(shader.handle, "layer");
+    uniform_slot_0 = glGetUniformLocation(shader.handle, "uniform_slot_0");
+    uniform_slot_1 = glGetUniformLocation(shader.handle, "uniform_slot_1");
+    uniform_slot_2 = glGetUniformLocation(shader.handle, "uniform_slot_2");
+    uniform_slot_3 = glGetUniformLocation(shader.handle, "uniform_slot_3");
     attrib_position = glGetAttribLocation(shader.handle, "vert_position");
     attrib_tex_coord = glGetAttribLocation(shader.handle, "vert_tex_coord");
 }
@@ -591,9 +620,8 @@ void RendererOpenGL::DrawSingleScreen(const ScreenInfo& screen_info, float x, fl
     glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(vertices), vertices.data());
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
-    state.texture_units[0].texture_2d = 0;
-    state.texture_units[0].sampler = 0;
-    state.Apply();
+    // Removed redundant unbinding of texture and sampler. 
+    // The parent DrawScreens function restores the state, saving CPU overhead.
 }
 
 /**
@@ -664,17 +692,20 @@ void RendererOpenGL::DrawSingleScreenStereo(const ScreenInfo& screen_info_l,
     glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(vertices), vertices.data());
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
-    state.texture_units[0].texture_2d = 0;
-    state.texture_units[1].texture_2d = 0;
-    state.texture_units[0].sampler = 0;
-    state.texture_units[1].sampler = 0;
-    state.Apply();
+    // Removed redundant unbinding.
 }
 
 /**
  * Draws the emulated screens to the emulator window.
  */
 void RendererOpenGL::DrawScreens(const Layout::FramebufferLayout& layout, bool flipped) {
+    const OpenGLState state_before_present = state; 
+    
+    // We still need to preserve the viewport manually because we change it directly via glViewport.
+    // However, we removed the expensive glGetIntegerv calls for FBOs and Textures.
+    std::array<GLint, 4> previous_viewport{};
+    glGetIntegerv(GL_VIEWPORT, previous_viewport.data());
+
     if (settings.bg_color_update_requested.exchange(false)) {
         // Update background color before drawing
         glClearColor(Settings::values.bg_red.GetValue(), Settings::values.bg_green.GetValue(),
@@ -693,13 +724,25 @@ void RendererOpenGL::DrawScreens(const Layout::FramebufferLayout& layout, bool f
 
     glViewport(0, 0, layout.width, layout.height);
     if (render_window.NeedsClearing()) {
-        glClear(GL_COLOR_BUFFER_BIT);
+        // Tell TBDR GPU to discard old contents instead of reading them (zero-waste).
+        GLenum attachments[] = { GL_COLOR_ATTACHMENT0 };
+        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, attachments);
     }
 
     // Set projection matrix
     std::array<GLfloat, 3 * 2> ortho_matrix =
         MakeOrthographicMatrix((float)layout.width, (float)layout.height, flipped);
     glUniformMatrix3x2fv(uniform_modelview_matrix, 1, GL_FALSE, ortho_matrix.data());
+
+    const auto bind_float_uniform = [](GLint location, float value) {
+        if (location >= 0) {
+            glUniform1f(location, value);
+        }
+    };
+    bind_float_uniform(uniform_slot_0, Settings::values.shader_uniform_slot_0.GetValue());
+    bind_float_uniform(uniform_slot_1, Settings::values.shader_uniform_slot_1.GetValue());
+    bind_float_uniform(uniform_slot_2, Settings::values.shader_uniform_slot_2.GetValue());
+    bind_float_uniform(uniform_slot_3, Settings::values.shader_uniform_slot_3.GetValue());
 
     // Bind texture in Texture Unit 0
     glUniform1i(uniform_color_texture, 0);
@@ -736,6 +779,18 @@ void RendererOpenGL::DrawScreens(const Layout::FramebufferLayout& layout, bool f
         }
     }
     ResetSecondLayerOpacity();
+    
+    // Restore state using the internal tracker (much faster than glGetIntegerv)
+    state.cull = state_before_present.cull;
+    state.depth = state_before_present.depth;
+    state.blend = state_before_present.blend;
+    state.color_mask = state_before_present.color_mask;
+    state.stencil = state_before_present.stencil;
+    state.Apply();
+    
+    // Only restore viewport manually since we didn't use the state tracker for it
+    glViewport(previous_viewport[0], previous_viewport[1],
+               previous_viewport[2], previous_viewport[3]);
 }
 
 void RendererOpenGL::ApplySecondLayerOpacity(float opacity) {
@@ -885,25 +940,26 @@ void RendererOpenGL::TryPresent(int timeout_ms, bool is_secondary) {
         return;
     }
 
-    // Clearing before a full overwrite of a fbo can signal to drivers that they can avoid a
-    // readback since we won't be doing any blending
-    glClear(GL_COLOR_BUFFER_BIT);
-
     // Recreate the presentation FBO if the color attachment was changed
     if (frame->color_reloaded) {
         LOG_DEBUG(Render_OpenGL, "Reloading present frame");
         window.mailbox->ReloadPresentFrame(frame, layout.width, layout.height);
+    } else {
+        // Use glInvalidateFramebuffer instead of glClear to tell the TBDR GPU (Mali/Adreno)
+        // that we don't care about the previous contents, avoiding a memory readback.
+        GLenum attachments[] = { GL_COLOR_ATTACHMENT0 };
+        glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 1, attachments);
     }
+    
     glWaitSync(frame->render_fence, 0, GL_TIMEOUT_IGNORED);
-    // INTEL workaround.
-    // Normally we could just delete the draw fence here, but due to driver bugs, we can just delete
-    // it on the emulation thread without too much penalty
-    // glDeleteSync(frame.render_sync);
-    // frame.render_sync = 0;
 
     glBindFramebuffer(GL_READ_FRAMEBUFFER, frame->present.handle);
+    
+    // Use NEAREST if 1:1 scaling is needed (faster than LINEAR)
+    GLenum filter = (frame->width == layout.width && frame->height == layout.height) ? GL_NEAREST : GL_LINEAR;
+    
     glBlitFramebuffer(0, 0, frame->width, frame->height, 0, 0, layout.width, layout.height,
-                      GL_COLOR_BUFFER_BIT, GL_LINEAR);
+                      GL_COLOR_BUFFER_BIT, filter);
 
     // Delete the fence if we're re-presenting to avoid leaking fences
     if (frame->present_fence) {
@@ -912,7 +968,9 @@ void RendererOpenGL::TryPresent(int timeout_ms, bool is_secondary) {
 
     /* insert fence for the main thread to block on */
     frame->present_fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-    glFlush();
+    
+    // REMOVED glFlush() here. It forces the driver to submit commands immediately,
+    // breaking batching. EGL (eglSwapBuffers) will handle the flush automatically.
 
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
 }

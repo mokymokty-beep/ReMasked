@@ -19,7 +19,11 @@ enum class FloatSetting(
     ),
     BACKGROUND_RED(SettingKeys.bg_red(), Settings.SECTION_RENDERER, 0f),
     BACKGROUND_BLUE(SettingKeys.bg_blue(), Settings.SECTION_RENDERER, 0f),
-    BACKGROUND_GREEN(SettingKeys.bg_green(), Settings.SECTION_RENDERER, 0f);
+    BACKGROUND_GREEN(SettingKeys.bg_green(), Settings.SECTION_RENDERER, 0f),
+    SHADER_UNIFORM_SLOT_0(SettingKeys.shader_uniform_slot_0(), Settings.SECTION_RENDERER, 1.0f),
+    SHADER_UNIFORM_SLOT_1(SettingKeys.shader_uniform_slot_1(), Settings.SECTION_RENDERER, 1.1f),
+    SHADER_UNIFORM_SLOT_2(SettingKeys.shader_uniform_slot_2(), Settings.SECTION_RENDERER, 0.2f),
+    SHADER_UNIFORM_SLOT_3(SettingKeys.shader_uniform_slot_3(), Settings.SECTION_RENDERER, 0.3f);
 
     override var float: Float = defaultValue
 

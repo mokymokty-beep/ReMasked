@@ -1,0 +1,487 @@
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.cpp
+index bbdf925ff471bc111016c079b43c3f7c5b62e30e..15ff66291a8e89c2793125d42931277a4145e2ed 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.cpp
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.cpp
+@@ -155,12 +155,17 @@ static void* EmitExclusiveWriteCallTrampoline(oaknut::CodeGenerator& code, const
+     return target;
+ }
+ 
+-A32AddressSpace::A32AddressSpace(const A32::UserConfig& conf)
++A32AddressSpace::A32AddressSpace(const A32::UserConfig& conf, A32JitState& state)
+         : AddressSpace(conf.code_cache_size)
+-        , conf(conf) {
++        , conf(conf), jit_state(state) {
+     EmitPrelude();
+ }
+ 
++void A32AddressSpace::ClearCache() {
++    jit_state.ResetFastDispatch();
++    AddressSpace::ClearCache();
++}
++
+ IR::Block A32AddressSpace::GenerateIR(IR::LocationDescriptor descriptor) const {
+     IR::Block ir_block = A32::Translate(A32::LocationDescriptor{descriptor}, conf.callbacks, {conf.arch_version, conf.define_unpredictable_behaviour, conf.hook_hint_instructions});
+ 
+@@ -316,6 +321,30 @@ void A32AddressSpace::EmitPrelude() {
+             code.B(LE, return_from_run_code);
+         }
+ 
++        if (conf.HasOptimization(OptimizationFlag::FastDispatch)) {
++            code.LDR(W0, Xstate, offsetof(A32JitState, regs) + sizeof(u32) * 15);
++            for (size_t i = 0; i < A32JitState::FastDispatchCount; ++i) {
++                oaknut::Label next;
++                code.LDR(Wscratch0, Xstate,
++                         offsetof(A32JitState, fast_dispatch_descriptors) +
++                             i * sizeof(u32));
++                code.CMP(W0, Wscratch0);
++                code.B(NE, next);
++                code.LDR(Xscratch0, Xstate,
++                         offsetof(A32JitState, fast_dispatch_codeptrs) +
++                             i * sizeof(u64));
++                code.LDR(Wscratch1, Xstate,
++                         offsetof(A32JitState, fast_dispatch_ages) +
++                             i * sizeof(u32));
++                code.ADD(Wscratch1, Wscratch1, 1);
++                code.STR(Wscratch1, Xstate,
++                         offsetof(A32JitState, fast_dispatch_ages) +
++                             i * sizeof(u32));
++                code.BR(Xscratch0);
++                code.l(next);
++            }
++        }
++
+         code.LDR(X0, l_this);
+         code.MOV(X1, Xstate);
+         code.LDR(Xscratch0, l_addr);
+@@ -323,7 +352,21 @@ void A32AddressSpace::EmitPrelude() {
+         code.BR(X0);
+ 
+         const auto fn = [](A32AddressSpace& self, A32JitState& context) -> CodePtr {
+-            return self.GetOrEmit(context.GetLocationDescriptor());
++            const u32 key = A32::LocationDescriptor{context.GetLocationDescriptor()}.PC();
++            const CodePtr code_ptr = self.GetOrEmit(context.GetLocationDescriptor());
++            size_t victim = 0;
++            u32 lowest_age = context.fast_dispatch_ages[0];
++            for (size_t i = 1; i < A32JitState::FastDispatchCount; ++i) {
++                if (context.fast_dispatch_ages[i] < lowest_age) {
++                    lowest_age = context.fast_dispatch_ages[i];
++                    victim = i;
++                }
++            }
++            context.fast_dispatch_descriptors[victim] = key;
++            context.fast_dispatch_codeptrs[victim] =
++                mcl::bit_cast<u64>(code_ptr);
++            context.fast_dispatch_ages[victim] = 1;
++            return code_ptr;
+         };
+ 
+         code.align(8);
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.h b/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.h
+index 3b9e9fb2f67d42a2f6452f4c43c2de340d5bc077..d0ce66986b7c9eb3012aa62c19c808e22e440041 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.h
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.h
+@@ -12,10 +12,12 @@
+ namespace Dynarmic::Backend::Arm64 {
+ 
+ struct EmittedBlockInfo;
++struct A32JitState;
+ 
+ class A32AddressSpace final : public AddressSpace {
+ public:
+-    explicit A32AddressSpace(const A32::UserConfig& conf);
++    explicit A32AddressSpace(const A32::UserConfig& conf, A32JitState& state);
++    void ClearCache() override;
+ 
+     IR::Block GenerateIR(IR::LocationDescriptor) const override;
+ 
+@@ -29,6 +31,7 @@ protected:
+     void RegisterNewBasicBlock(const IR::Block& block, const EmittedBlockInfo& block_info) override;
+ 
+     const A32::UserConfig conf;
++    A32JitState& jit_state;
+     BlockRangeInformation<u32> block_ranges;
+ };
+ 
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a32_interface.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/a32_interface.cpp
+index 6b38c41093ea40fb39ad88cb0419efcd5ec63140..053237ef9e51f5dd4c80152ec4843595d931eebc 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/a32_interface.cpp
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/a32_interface.cpp
+@@ -25,7 +25,7 @@ struct Jit::Impl final {
+     Impl(Jit* jit_interface, A32::UserConfig conf)
+             : jit_interface(jit_interface)
+             , conf(conf)
+-            , current_address_space(conf)
++            , current_address_space(conf, current_state)
+             , core(conf) {}
+ 
+     HaltReason Run() {
+@@ -74,6 +74,7 @@ struct Jit::Impl final {
+ 
+     void Reset() {
+         current_state = {};
++        current_state.ResetFastDispatch();
+     }
+ 
+     void HaltExecution(HaltReason hr) {
+@@ -135,6 +136,7 @@ private:
+ 
+             if (invalidate_entire_cache) {
+                 current_address_space.ClearCache();
++                current_state.ResetFastDispatch();
+ 
+                 invalidate_entire_cache = false;
+                 invalid_cache_ranges.clear();
+@@ -143,6 +145,7 @@ private:
+ 
+             if (!invalid_cache_ranges.empty()) {
+                 current_address_space.InvalidateCacheRanges(invalid_cache_ranges);
++                current_state.ResetFastDispatch();
+ 
+                 invalid_cache_ranges.clear();
+                 return;
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a32_jitstate.h b/externals/dynarmic/src/dynarmic/backend/arm64/a32_jitstate.h
+index 978bf84ad2bfcfe2638358f2c4b9e46ccda4d3ea..882a40ef4b6cb1b56c109d5562e5fbf37d74e372 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/a32_jitstate.h
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/a32_jitstate.h
+@@ -15,6 +15,12 @@
+ namespace Dynarmic::Backend::Arm64 {
+ 
+ struct A32JitState {
++    A32JitState() {
++        fast_dispatch_descriptors.fill(~u32{0});
++        fast_dispatch_codeptrs.fill(0);
++        fast_dispatch_ages.fill(0);
++    }
++
+     u32 cpsr_nzcv = 0;
+     u32 cpsr_q = 0;
+     u32 cpsr_jaifm = 0;
+@@ -32,2 +38,14 @@
+     u32 exclusive_state = 0;
++    static constexpr size_t FastDispatchCount = 64;
++    std::array<u32, FastDispatchCount> fast_dispatch_descriptors{};
++    std::array<u64, FastDispatchCount> fast_dispatch_codeptrs{};
++    std::array<u32, FastDispatchCount> fast_dispatch_ages{};
++    u32 fast_dispatch_next = 0;
++
++    void ResetFastDispatch() {
++        fast_dispatch_descriptors.fill(~u32{0});
++        fast_dispatch_codeptrs.fill(0);
++        fast_dispatch_ages.fill(0);
++        fast_dispatch_next = 0;
++    }
+ 
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a64_address_space.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/a64_address_space.cpp
+index d4fe9a9cb77ca3b5965cf5c299fd8eb35a308eca..f15bd7d637e1c1a98f71ccfd5b4f7e645b49d1df 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/a64_address_space.cpp
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/a64_address_space.cpp
+@@ -321,12 +321,17 @@ static void* EmitExclusiveWrite128CallTrampoline(oaknut::CodeGenerator& code, co
+     return target;
+ }
+ 
+-A64AddressSpace::A64AddressSpace(const A64::UserConfig& conf)
++A64AddressSpace::A64AddressSpace(const A64::UserConfig& conf, A64JitState& state)
+         : AddressSpace(conf.code_cache_size)
+-        , conf(conf) {
++        , conf(conf), jit_state(state) {
+     EmitPrelude();
+ }
+ 
++void A64AddressSpace::ClearCache() {
++    jit_state.ResetFastDispatch();
++    AddressSpace::ClearCache();
++}
++
+ IR::Block A64AddressSpace::GenerateIR(IR::LocationDescriptor descriptor) const {
+     const auto get_code = [this](u64 vaddr) { return conf.callbacks->MemoryReadCode(vaddr); };
+     IR::Block ir_block = A64::Translate(A64::LocationDescriptor{descriptor}, get_code,
+@@ -492,6 +497,30 @@ void A64AddressSpace::EmitPrelude() {
+             code.B(LE, return_from_run_code);
+         }
+ 
++        if (conf.HasOptimization(OptimizationFlag::FastDispatch)) {
++            code.LDR(X0, Xstate, offsetof(A64JitState, pc));
++            for (size_t i = 0; i < A64JitState::FastDispatchCount; ++i) {
++                oaknut::Label next;
++                code.LDR(Xscratch0, Xstate,
++                         offsetof(A64JitState, fast_dispatch_descriptors) +
++                             i * sizeof(u64));
++                code.CMP(X0, Xscratch0);
++                code.B(NE, next);
++                code.LDR(Xscratch0, Xstate,
++                         offsetof(A64JitState, fast_dispatch_codeptrs) +
++                             i * sizeof(u64));
++                code.LDR(Wscratch1, Xstate,
++                         offsetof(A64JitState, fast_dispatch_ages) +
++                             i * sizeof(u32));
++                code.ADD(Wscratch1, Wscratch1, 1);
++                code.STR(Wscratch1, Xstate,
++                         offsetof(A64JitState, fast_dispatch_ages) +
++                             i * sizeof(u32));
++                code.BR(Xscratch0);
++                code.l(next);
++            }
++        }
++
+         code.LDR(X0, l_this);
+         code.MOV(X1, Xstate);
+         code.LDR(Xscratch0, l_addr);
+@@ -499,7 +528,21 @@ void A64AddressSpace::EmitPrelude() {
+         code.BR(X0);
+ 
+         const auto fn = [](A64AddressSpace& self, A64JitState& context) -> CodePtr {
+-            return self.GetOrEmit(context.GetLocationDescriptor());
++            const u64 key = context.pc & A64::LocationDescriptor::pc_mask;
++            const CodePtr code_ptr = self.GetOrEmit(context.GetLocationDescriptor());
++            size_t victim = 0;
++            u32 lowest_age = context.fast_dispatch_ages[0];
++            for (size_t i = 1; i < A64JitState::FastDispatchCount; ++i) {
++                if (context.fast_dispatch_ages[i] < lowest_age) {
++                    lowest_age = context.fast_dispatch_ages[i];
++                    victim = i;
++                }
++            }
++            context.fast_dispatch_descriptors[victim] = key;
++            context.fast_dispatch_codeptrs[victim] =
++                mcl::bit_cast<u64>(code_ptr);
++            context.fast_dispatch_ages[victim] = 1;
++            return code_ptr;
+         };
+ 
+         code.align(8);
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a64_address_space.h b/externals/dynarmic/src/dynarmic/backend/arm64/a64_address_space.h
+index 86eae4dd39532688f70254f2b6e1187d0381551e..c19d3c69d59e08ab035d170dfa77fbed2158b223 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/a64_address_space.h
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/a64_address_space.h
+@@ -12,10 +12,12 @@
+ namespace Dynarmic::Backend::Arm64 {
+ 
+ struct EmittedBlockInfo;
++struct A64JitState;
+ 
+ class A64AddressSpace final : public AddressSpace {
+ public:
+-    explicit A64AddressSpace(const A64::UserConfig& conf);
++    explicit A64AddressSpace(const A64::UserConfig& conf, A64JitState& state);
++    void ClearCache() override;
+ 
+     IR::Block GenerateIR(IR::LocationDescriptor) const override;
+ 
+@@ -29,6 +31,7 @@ protected:
+     void RegisterNewBasicBlock(const IR::Block& block, const EmittedBlockInfo& block_info) override;
+ 
+     const A64::UserConfig conf;
++    A64JitState& jit_state;
+     BlockRangeInformation<u64> block_ranges;
+ };
+ 
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a64_interface.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/a64_interface.cpp
+index 7d7716783aeab6c89314afae8ed5ef02576f0108..7e824ec4c813e5cab6d43271893136dcc8eabadd 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/a64_interface.cpp
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/a64_interface.cpp
+@@ -25,7 +25,7 @@ using namespace Backend::Arm64;
+ struct Jit::Impl final {
+     Impl(Jit*, A64::UserConfig conf)
+             : conf(conf)
+-            , current_address_space(conf)
++            , current_address_space(conf, current_state)
+             , core(conf) {}
+ 
+     HaltReason Run() {
+@@ -74,6 +74,7 @@ struct Jit::Impl final {
+ 
+     void Reset() {
+         current_state = {};
++        current_state.ResetFastDispatch();
+     }
+ 
+     void HaltExecution(HaltReason hr) {
+@@ -165,6 +166,7 @@ private:
+ 
+             if (invalidate_entire_cache) {
+                 current_address_space.ClearCache();
++                current_state.ResetFastDispatch();
+ 
+                 invalidate_entire_cache = false;
+                 invalid_cache_ranges.clear();
+@@ -173,6 +175,7 @@ private:
+ 
+             if (!invalid_cache_ranges.empty()) {
+                 current_address_space.InvalidateCacheRanges(invalid_cache_ranges);
++                current_state.ResetFastDispatch();
+ 
+                 invalid_cache_ranges.clear();
+                 return;
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a64_jitstate.h b/externals/dynarmic/src/dynarmic/backend/arm64/a64_jitstate.h
+index 215e6987f30768d095009f2dc3c0fa19038d09d9..76c7d68f97db402868f79c49a745a83bcfa34493 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/a64_jitstate.h
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/a64_jitstate.h
+@@ -14,6 +14,12 @@
+ namespace Dynarmic::Backend::Arm64 {
+ 
+ struct A64JitState {
++    A64JitState() {
++        fast_dispatch_descriptors.fill(~u64{0});
++        fast_dispatch_codeptrs.fill(0);
++        fast_dispatch_ages.fill(0);
++    }
++
+     std::array<u64, 31> reg{};
+     u64 sp = 0;
+     u64 pc = 0;
+@@ -26,6 +32,18 @@ struct A64JitState {
+ 
+     u32 fpsr = 0;
+     u32 fpcr = 0;
++    static constexpr size_t FastDispatchCount = 64;
++    std::array<u64, FastDispatchCount> fast_dispatch_descriptors{};
++    std::array<u64, FastDispatchCount> fast_dispatch_codeptrs{};
++    std::array<u32, FastDispatchCount> fast_dispatch_ages{};
++    u32 fast_dispatch_next = 0;
++
++    void ResetFastDispatch() {
++        fast_dispatch_descriptors.fill(~u64{0});
++        fast_dispatch_codeptrs.fill(0);
++        fast_dispatch_ages.fill(0);
++        fast_dispatch_next = 0;
++    }
+ 
+     IR::LocationDescriptor GetLocationDescriptor() const {
+         const u64 fpcr_u64 = static_cast<u64>(fpcr & A64::LocationDescriptor::fpcr_mask) << A64::LocationDescriptor::fpcr_shift;
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/abi.h b/externals/dynarmic/src/dynarmic/backend/arm64/abi.h
+index 609b06cd22881902b41fc8105401a0026b725987..f013b863719edcc575fac3ba3f4eb389692c2d8c 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/abi.h
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/abi.h
+@@ -20,6 +20,7 @@ namespace Dynarmic::Backend::Arm64 {
+ constexpr oaknut::XReg Xstate{28};
+ constexpr oaknut::XReg Xhalt{27};
+ constexpr oaknut::XReg Xticks{26};
++// Reserved host fastmem base. No general-purpose allocation may use X25.
+ constexpr oaknut::XReg Xfastmem{25};
+ constexpr oaknut::XReg Xpagetable{24};
+ 
+@@ -49,6 +50,16 @@ constexpr auto Rscratch1() {
+ }
+ 
+ constexpr std::initializer_list<int> GPR_ORDER{19, 20, 21, 22, 23, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8};
++static_assert(
++    [] {
++        for (int reg : GPR_ORDER) {
++            if (reg == 25) {
++                return false;
++            }
++        }
++        return true;
++    }(),
++    "X25 is reserved for the fastmem base and must not be allocated");
+ constexpr std::initializer_list<int> FPR_ORDER{8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
+ 
+ using RegisterList = u64;
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h
+index 835566bdf37273d5606f4a3bab9c70f323b21aa6..35e94a4d97281e51498302b66c2a1df6c5909b42 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h
+@@ -41,7 +41,7 @@ public:
+ 
+     void InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescriptor>& descriptors);
+ 
+-    void ClearCache();
++    virtual void ClearCache();
+ 
+     void DumpDisassembly() const;
+ 
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
+index 909dde731b099186e26a1a249cfab3e000e15654..92f111e41d54dc2cbf67ade32f3fce89c52e7e43 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
+@@ -120,8 +120,6 @@ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::Po
+ 
+ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::FastDispatchHint, IR::LocationDescriptor, bool) {
+     EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
+-
+-    // TODO: Implement FastDispatchHint optimization
+ }
+ 
+ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::If terminal, IR::LocationDescriptor initial_location, bool is_single_step) {
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a64.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a64.cpp
+index 5152a54ba2616529aef3f5100866a50398d50203..f69455ed5ad50dd926193832c30874845746144a 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a64.cpp
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a64.cpp
+@@ -103,8 +103,6 @@ void EmitA64Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::Po
+ 
+ void EmitA64Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::FastDispatchHint, IR::LocationDescriptor, bool) {
+     EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
+-
+-    // TODO: Implement FastDispatchHint optimization
+ }
+ 
+ void EmitA64Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::If terminal, IR::LocationDescriptor initial_location, bool is_single_step) {
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/fastmem.h b/externals/dynarmic/src/dynarmic/backend/arm64/fastmem.h
+index 8ed686aeaf6a072f1fecce705ebfb94e87f8df48..50463a97d201d11258f4a8e4158f25ec0d446d06 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/fastmem.h
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/fastmem.h
+@@ -6,11 +6,12 @@
+ #pragma once
+ 
+ #include <cstddef>
++#include <array>
+ #include <tuple>
+ 
+ #include <mcl/hash/xmrx.hpp>
+ #include <mcl/stdint.hpp>
+-#include <tsl/robin_set.h>
++#include <tsl/robin_map.h>
+ 
+ #include "dynarmic/backend/exception_handler.h"
+ #include "dynarmic/ir/location_descriptor.h"
+@@ -41,16 +42,21 @@ public:
+     }
+ 
+     bool ShouldFastmem(DoNotFastmemMarker marker) const {
+-        return do_not_fastmem.count(marker) == 0;
++        const auto it = fault_counts.find(marker);
++        return it == fault_counts.end() || it->second < kFastmemFaultThreshold;
+     }
+ 
+     void MarkDoNotFastmem(DoNotFastmemMarker marker) {
+-        do_not_fastmem.insert(marker);
++        u32& count = fault_counts[marker];
++        if (count < kFastmemFaultThreshold) {
++            ++count;
++        }
+     }
+ 
+ private:
++    static constexpr u32 kFastmemFaultThreshold = 3;
+     ExceptionHandler& exception_handler;
+-    tsl::robin_set<DoNotFastmemMarker, DoNotFastmemMarkerHash> do_not_fastmem;
++    tsl::robin_map<DoNotFastmemMarker, u32, DoNotFastmemMarkerHash> fault_counts;
+ };
+ 
+ }  // namespace Dynarmic::Backend::Arm64
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/stack_layout.h b/externals/dynarmic/src/dynarmic/backend/arm64/stack_layout.h
+index cf7f3259a92d0c9494c44d5d295f6f03e1d76198..f233a41cc13b2d7d74dcc5e18149789b26a366b1 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/stack_layout.h
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/stack_layout.h
+@@ -23,7 +23,7 @@ struct alignas(16) RSBEntry {
+     u64 code_ptr;
+ };
+ 
+-constexpr size_t RSBCount = 8;
++constexpr size_t RSBCount = 16;
+ constexpr u64 RSBIndexMask = (RSBCount - 1) * sizeof(RSBEntry);
+ 
+ struct alignas(16) StackLayout {
+diff --git a/externals/dynarmic/src/dynarmic/ir/basic_block.cpp b/externals/dynarmic/src/dynarmic/ir/basic_block.cpp
+index cc7eb48ef6158772a49c297a870d87dc84e4722c..1e8d058117faf034519f715516f3a792272defcb 100644
+--- a/externals/dynarmic/src/dynarmic/ir/basic_block.cpp
++++ b/externals/dynarmic/src/dynarmic/ir/basic_block.cpp
+@@ -22,7 +22,7 @@
+ namespace Dynarmic::IR {
+ 
+ Block::Block(const LocationDescriptor& location)
+-        : location{location}, end_location{location}, cond{Cond::AL}, instruction_alloc_pool{std::make_unique<Common::Pool>(sizeof(Inst), 4096)} {}
++        : location{location}, end_location{location}, cond{Cond::AL}, instruction_alloc_pool{std::make_unique<Common::Pool>(sizeof(Inst), 16384)} {}
+ 
+ Block::~Block() = default;
+ 

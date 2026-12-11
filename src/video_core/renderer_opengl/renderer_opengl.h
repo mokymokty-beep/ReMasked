@@ -106,6 +106,10 @@ private:
     GLuint uniform_i_resolution;
     GLuint uniform_o_resolution;
     GLuint uniform_layer;
+    GLint uniform_slot_0;
+    GLint uniform_slot_1;
+    GLint uniform_slot_2;
+    GLint uniform_slot_3;
 
     // Shader attribute input indices
     GLuint attrib_position;

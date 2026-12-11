@@ -21,4 +21,7 @@ std::vector<std::string> GetPostProcessingShaderList(bool anaglyph);
 // If the shader cannot be loaded, an empty string is returned
 std::string GetPostProcessingShaderCode(bool anaglyph, std::string_view shader_name);
 
+// Returns the bundled zero-waste cinematic post-processing shader.
+std::string GetCinematicPostProcessingShaderCode();
+
 } // namespace OpenGL

@@ -34,15 +34,16 @@ layout (set = 0, binding = 0) uniform sampler2D screen_textures[3];
 
 vec4 GetScreen(int screen_id) {
 #ifdef ARRAY_DYNAMIC_INDEX
-    return texture(screen_textures[screen_id], frag_tex_coord);
+    return textureLod(screen_textures[screen_id], frag_tex_coord, 0.0);
 #else
     switch (screen_id) {
     case 0:
-        return texture(screen_textures[0], frag_tex_coord);
+        return textureLod(screen_textures[0], frag_tex_coord, 0.0);
     case 1:
-        return texture(screen_textures[1], frag_tex_coord);
+        return textureLod(screen_textures[1], frag_tex_coord, 0.0);
     case 2:
-        return texture(screen_textures[2], frag_tex_coord);
+    default:
+        return textureLod(screen_textures[2], frag_tex_coord, 0.0);
     }
 #endif
 }
@@ -50,5 +51,6 @@ vec4 GetScreen(int screen_id) {
 void main() {
     vec4 color_tex_l = GetScreen(screen_id_l);
     vec4 color_tex_r = GetScreen(screen_id_r);
-    color = vec4(color_tex_l.rgb*l+color_tex_r.rgb*r, color_tex_l.a);
+    vec3 anaglyph = clamp(color_tex_l.rgb * l + color_tex_r.rgb * r, 0.0, 1.0);
+    color = vec4(anaglyph, color_tex_l.a);
 }

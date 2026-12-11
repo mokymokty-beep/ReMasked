@@ -388,12 +388,7 @@ else()
     add_subdirectory(lodepng EXCLUDE_FROM_ALL)
 endif()
 
-# (xperia64): Only use libyuv on Android b/c of build issues on Windows and mandatory JPEG
-if(ANDROID)
-    # libyuv
-    add_subdirectory(libyuv EXCLUDE_FROM_ALL)
-    target_include_directories(yuv INTERFACE ./libyuv/include)
-endif()
+# libyuv is added directly by the root CMakeLists.txt for Android builds.
 
 # OpenAL Soft
 if (ENABLE_OPENAL)

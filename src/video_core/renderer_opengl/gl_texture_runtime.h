@@ -8,6 +8,7 @@
 #include "video_core/rasterizer_cache/rasterizer_cache_base.h"
 #include "video_core/rasterizer_cache/surface_base.h"
 #include "video_core/renderer_opengl/gl_blit_helper.h"
+#include "video_core/renderer_opengl/gl_stream_buffer.h"
 
 namespace VideoCore {
 struct Material;
@@ -97,7 +98,9 @@ private:
     const Driver& driver;
     const VideoCore::RendererBase& renderer;
     BlitHelper blit_helper;
-    std::vector<u8> staging_buffer;
+    static constexpr u32 STAGING_BUFFER_SIZE = 64U * 1024U * 1024U;
+    std::vector<u8> staging_buffer = std::vector<u8>(STAGING_BUFFER_SIZE);
+    OGLStreamBuffer texture_upload_buffer;
     std::array<OGLFramebuffer, 3> draw_fbos;
     std::array<OGLFramebuffer, 3> read_fbos;
 };

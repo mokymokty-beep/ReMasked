@@ -55,7 +55,9 @@ RasterizerAccelerated::HardwareVertex::HardwareVertex(const Pica::OutputVertex& 
 }
 
 RasterizerAccelerated::RasterizerAccelerated(Memory::MemorySystem& memory_, Pica::PicaCore& pica_)
-    : memory{memory_}, pica{pica_}, regs{pica.regs.internal} {}
+    : memory{memory_}, pica{pica_}, regs{pica.regs.internal} {
+    vertex_batch.reserve(65536);
+}
 
 /**
  * This is a helper function to resolve an issue when interpolating opposite quaternions. See below

@@ -33,7 +33,10 @@ add_library(citra-android SHARED
 )
 
 target_link_libraries(citra-android PRIVATE audio_core citra_common citra_core input_common network)
-target_link_libraries(citra-android PRIVATE android camera2ndk inih jnigraphics log mediandk yuv)
+target_link_libraries(citra-android PRIVATE android camera2ndk inih jnigraphics log mediandk)
+if (TARGET yuv)
+    target_link_libraries(citra-android PRIVATE yuv)
+endif()
 
 if (ENABLE_OPENGL)
     target_sources(citra-android PRIVATE

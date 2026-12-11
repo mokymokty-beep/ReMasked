@@ -14,9 +14,11 @@ uniform vec4 o_resolution;
 uniform int reverse_interlaced;
 
 void main() {
+    // Interlaced rows select between eyes; sample LOD 0 to avoid unintended filtering.
     float screen_row = o_resolution.x * frag_tex_coord.x;
-    if (int(screen_row) % 2 == reverse_interlaced)
-        color = texture(color_texture, frag_tex_coord);
-    else
-        color = texture(color_texture_r, frag_tex_coord);
+    if (int(screen_row) % 2 == reverse_interlaced) {
+        color = textureLod(color_texture, frag_tex_coord, 0.0);
+    } else {
+        color = textureLod(color_texture_r, frag_tex_coord, 0.0);
+    }
 }

@@ -122,7 +122,8 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
     case Signal::Shutdown:
         return ResultStatus::ShutdownRequested;
     case Signal::Load: {
-        if (save_state_request_status != SaveStateStatus::NONE) {
+        if (save_state_status->load(std::memory_order_acquire) == SaveStateStatus::SAVING ||
+            save_state_request_status != SaveStateStatus::NONE) {
             LOG_ERROR(Core, "A pending save state operation has not finished yet");
             status_details = "A pending save state operation has not finished yet";
             return ResultStatus::ErrorSavestate;
@@ -135,15 +136,18 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
         if (info.slot == std::numeric_limits<u32>::max()) {
             // Should not happen
             status_details = "Failed to load savestate";
+            save_state_status->store(SaveStateStatus::NONE, std::memory_order_release);
             return ResultStatus::ErrorSavestate;
         }
         if (info.status == Core::SaveStateInfo::ValidationStatus::BuildMismatch) {
             status_details = info.build_name;
+            save_state_status->store(SaveStateStatus::NONE, std::memory_order_release);
             return ResultStatus::ErrorSavestateBuildMismatch;
         }
         save_state_slot = param;
         save_state_request_time = std::chrono::steady_clock::now();
         save_state_request_status = SaveStateStatus::LOADING;
+        save_state_status->store(SaveStateStatus::LOADING, std::memory_order_release);
         break;
     }
     case Signal::Save: {
@@ -155,6 +159,7 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
         save_state_slot = param;
         save_state_request_time = std::chrono::steady_clock::now();
         save_state_request_status = SaveStateStatus::SAVING;
+        save_state_status->store(SaveStateStatus::SAVING, std::memory_order_release);
         break;
     }
     default:
@@ -172,13 +177,13 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
         } catch (const std::exception& e) {
             LOG_ERROR(Core, "Error loading: {}", e.what());
             status_details = e.what();
+            save_state_status->store(SaveStateStatus::NONE, std::memory_order_release);
             return ResultStatus::ErrorSavestate;
         }
         frame_limiter.WaitOnce();
         return ResultStatus::Success;
     } else if (save_state_request_status == SaveStateStatus::SAVING && kernel.get() &&
                !kernel->AreAsyncOperationsPending()) {
-        save_state_request_status = SaveStateStatus::NONE;
         const u32 slot = save_state_slot;
         LOG_INFO(Core, "Begin save to slot {}", slot);
         try {
@@ -187,17 +192,26 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
         } catch (const std::exception& e) {
             LOG_ERROR(Core, "Error saving: {}", e.what());
             status_details = e.what();
-            return ResultStatus::ErrorSavestate;
+            save_state_status->store(SaveStateStatus::FAILED, std::memory_order_release);
+        } catch (...) {
+            LOG_ERROR(Core, "Unknown error saving savestate");
+            status_details = "Unknown error saving savestate";
+            save_state_status->store(SaveStateStatus::FAILED, std::memory_order_release);
         }
+        save_state_request_status = SaveStateStatus::NONE;
         frame_limiter.WaitOnce();
         return ResultStatus::Success;
     } else if (save_state_request_status != SaveStateStatus::NONE &&
                (std::chrono::steady_clock::now() - save_state_request_time) >
                    std::chrono::seconds(5)) {
+        const bool loading = save_state_request_status == SaveStateStatus::LOADING;
         save_state_request_status = SaveStateStatus::NONE;
         LOG_ERROR(Core, "Cannot perform save state operation due to pending async operations");
         status_details = "Cannot perform save state operation due to pending async operations";
-        return ResultStatus::ErrorSavestate;
+        save_state_status->store(SaveStateStatus::FAILED, std::memory_order_release);
+        if (loading) {
+            return ResultStatus::ErrorSavestate;
+        }
     }
 
     // All cores should have executed the same amount of ticks. If this is not the case an event was
@@ -291,12 +305,25 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
 
 bool System::SendSignal(System::Signal signal, u32 param) {
     std::scoped_lock lock{signal_mutex};
+    const SaveStateStatus save_status = save_state_status->load(std::memory_order_acquire);
+    if ((signal == Signal::Save &&
+         (save_status == SaveStateStatus::SAVING || save_status == SaveStateStatus::LOADING ||
+          current_signal == Signal::Save)) ||
+        (signal == Signal::Load && save_status == SaveStateStatus::SAVING)) {
+        LOG_WARNING(Core, "Ignoring duplicate or conflicting savestate request");
+        return false;
+    }
     if (current_signal != signal && current_signal != Signal::None) {
         LOG_ERROR(Core, "Unable to {} as {} is ongoing", signal, current_signal);
         return false;
     }
     current_signal = signal;
     signal_param = param;
+    if (signal == Signal::Save) {
+        save_state_status->store(SaveStateStatus::SAVING, std::memory_order_release);
+    } else if (signal == Signal::Load) {
+        save_state_status->store(SaveStateStatus::LOADING, std::memory_order_release);
+    }
     return true;
 }
 
@@ -879,9 +906,9 @@ template <class Archive>
 void System::serialize(Archive& ar, const unsigned int file_version) {
 
     if (Archive::is_loading::value) {
-        save_state_status = SaveStateStatus::LOADING;
+        save_state_status->store(SaveStateStatus::LOADING, std::memory_order_release);
     } else {
-        save_state_status = SaveStateStatus::SAVING;
+        save_state_status->store(SaveStateStatus::SAVING, std::memory_order_release);
     }
 
     u32 num_cores;
@@ -972,7 +999,9 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         ar & cheats_pid;
     }
 
-    save_state_status = SaveStateStatus::NONE;
+    if (Archive::is_loading::value || save_state_request_status != SaveStateStatus::SAVING) {
+        save_state_status->store(SaveStateStatus::NONE, std::memory_order_release);
+    }
 }
 
 SERIALIZE_IMPL(System)

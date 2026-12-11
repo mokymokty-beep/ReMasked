@@ -536,6 +536,28 @@ class EmulationFragment :
                 }
             }
             launch {
+                repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    while (true) {
+                        if (NativeLibrary.hasPendingSaveStateStatus()) {
+                            when (NativeLibrary.getSaveStateStatus()) {
+                                NativeLibrary.SAVESTATE_STATUS_SAVED -> {
+                                    NativeLibrary.clearPendingSaveStateStatus()
+                                    Toast.makeText(requireContext(), "Saved", Toast.LENGTH_SHORT)
+                                        .show()
+                                }
+
+                                NativeLibrary.SAVESTATE_STATUS_FAILED -> {
+                                    NativeLibrary.clearPendingSaveStateStatus()
+                                    Toast.makeText(requireContext(), "Failed", Toast.LENGTH_SHORT)
+                                        .show()
+                                }
+                            }
+                        }
+                        delay(100)
+                    }
+                }
+            }
+            launch {
                 repeatOnLifecycle(Lifecycle.State.CREATED) {
                     emulationViewModel.totalShaders.collectLatest {
                         binding.loadingProgressIndicator.max = it
@@ -742,6 +764,8 @@ class EmulationFragment :
 
     private fun showStateSubmenu(isSaving: Boolean) {
         val savestates = NativeLibrary.getSavestateInfo()
+        val saveInProgress = NativeLibrary.getSaveStateStatus() ==
+            NativeLibrary.SAVESTATE_STATUS_SAVING
 
         val popupMenu = PopupMenu(
             requireContext(),
@@ -751,7 +775,7 @@ class EmulationFragment :
         popupMenu.menu.apply {
             for (i in 0 until NativeLibrary.SAVESTATE_SLOT_COUNT) {
                 val slot = i
-                var enableClick = isSaving
+                var enableClick = isSaving && !saveInProgress
                 val text = if (slot == NativeLibrary.QUICKSAVE_SLOT) {
                     getString(R.string.emulation_quicksave_slot)
                 } else {
@@ -760,12 +784,10 @@ class EmulationFragment :
 
                 add(text).setEnabled(enableClick).setOnMenuItemClickListener {
                     if (isSaving) {
-                        NativeLibrary.saveState(slot)
-                        Toast.makeText(
-                            context,
-                            getString(R.string.saving),
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        if (NativeLibrary.saveState(slot)) {
+                            Toast.makeText(context, getString(R.string.saving), Toast.LENGTH_SHORT)
+                                .show()
+                        }
                     } else {
                         NativeLibrary.loadState(slot)
                         binding.drawerLayout.close()
@@ -787,7 +809,7 @@ class EmulationFragment :
             } else {
                 text = getString(R.string.emulation_occupied_state_slot, it.slot, it.time)
             }
-            popupMenu.menu.getItem(it.slot).setTitle(text).setEnabled(true)
+            popupMenu.menu.getItem(it.slot).setTitle(text).setEnabled(isSaving.not() || !saveInProgress)
         }
 
         popupMenu.show()
